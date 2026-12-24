@@ -18,6 +18,8 @@ ref/*
 #    Note: book*/figures/cover.pdf and chapters/*/images/*.pdf remain trackable.
 # ------------------------------------------------------------------------------
 book*/build/
+/main.pdf
+/book*/main.pdf
 book*/figures/build/
 latex.out/
 svg-inkscape/

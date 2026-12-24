@@ -1,0 +1,158 @@
+name: PR PDF Preview
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-pdf-preview-${{ github.event.number }}
+  cancel-in-progress: true
+
+jobs:
+  select:
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    outputs:
+      books: ${{ steps.changed.outputs.books }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select books changed across the PR
+        id: changed
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Include both sides of moves between books.
+          git diff --no-renames --name-only "$BASE...$HEAD_SHA" > "$RUNNER_TEMP/paths"
+          books=()
+          for dir in book1-ros2-dev book2-autonomous-ops book3-rl-physical-ai; do
+            if grep -Eq "^(common/latex/|scripts/build\.py$|$dir/)" "$RUNNER_TEMP/paths"; then
+              books+=("${dir%%-*}")
+            fi
+          done
+          echo "books=$(jq -cn '$ARGS.positional' --args "${books[@]}")" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: select
+    if: needs.select.outputs.books != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        book: ${{ fromJSON(needs.select.outputs.books) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Compile with XeLaTeX
+        uses: xu-cheng/texlive-action@v3
+        with:
+          run: |
+            apk add --no-cache python3 uv
+            book="${{ matrix.book }}"
+            uv run --no-project --isolated --offline scripts/build.py "$book"
+            cp "$book"-*/build/main.pdf "$book.pdf"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ matrix.book }}.pdf
+          if-no-files-found: error
+          archive: false
+          retention-days: 14
+
+  publish:
+    needs: [select, build]
+    if: >-
+      !cancelled() && github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.action == 'closed' || needs.build.result == 'success' ||
+       (needs.select.result == 'success' && needs.select.outputs.books == '[]'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@v8
+        if: needs.build.result == 'success'
+        with:
+          pattern: book*.pdf
+          merge-multiple: true
+          skip-decompress: true
+
+      - name: Publish or remove the PDF-only branch and refresh the PR comment
+        uses: actions/github-script@v9
+        env:
+          BOOKS: ${{ needs.select.outputs.books || '[]' }}
+        with:
+          script: |
+            const fs = require('node:fs');
+            const repo = context.repo;
+            const number = context.issue.number;
+            const branch = `preview/pr-${number}`;
+            const ref = `heads/${branch}`;
+            const marker = '<!-- pr-pdf-preview -->';
+            const prefix = `PDF preview for PR #${number} `;
+            const books = JSON.parse(process.env.BOOKS);
+            const closed = context.payload.action === 'closed';
+            const { git, issues, pulls } = github.rest;
+            const { data: pr } = await pulls.get({ ...repo, pull_number: number });
+            if (pr.head.sha !== context.payload.pull_request.head.sha ||
+                pr.state !== (closed ? 'closed' : 'open')) return;
+
+            let previous;
+            try {
+              previous = (await git.getRef({ ...repo, ref })).data.object.sha;
+            } catch (error) {
+              if (error.status !== 404) throw error;
+            }
+            if (previous) {
+              const { data } = await git.getCommit({ ...repo, commit_sha: previous });
+              if (data.parents.length || !data.message.startsWith(prefix)) {
+                throw new Error(`拒绝覆盖非预览分支 ${branch}`);
+              }
+            }
+
+            let body;
+            if (closed || !books.length) {
+              if (previous) await git.deleteRef({ ...repo, ref });
+              const reason = closed ? 'PR 已关闭或合并' : '本次 PR 已无教材改动';
+              body = `${marker}\n🧹 ${reason}，临时预览分支 \`${branch}\` 已清理。`;
+            } else {
+              const tree = [];
+              for (const book of books) {
+                const path = book + '.pdf';
+                const content = fs.readFileSync(path, 'base64');
+                const { data } = await git.createBlob({ ...repo, content, encoding: 'base64' });
+                tree.push({ path, mode: '100644', type: 'blob', sha: data.sha });
+              }
+              const snapshot = await git.createTree({ ...repo, tree });
+              const short = pr.head.sha.slice(0, 7);
+              const { data: { sha } } = await git.createCommit({
+                ...repo, message: `${prefix}(${short})`, tree: snapshot.data.sha, parents: []
+              });
+              if (previous) await git.updateRef({ ...repo, ref, sha, force: true });
+              else await git.createRef({ ...repo, ref: `refs/${ref}`, sha });
+
+              const url = `${context.serverUrl}/${repo.owner}/${repo.repo}`;
+              const links = tree.map(({ path }) =>
+                `- **${path}** · [在线预览](${url}/blob/${sha}/${path}) · [下载](${url}/raw/${sha}/${path})`);
+              body = [marker, '### 📄 教材 PDF 预览', '', ...links, '',
+                `PR 提交 \`${short}\` · 临时分支 \`${branch}\` 将在 PR 合并或关闭后删除。`].join('\n');
+            }
+
+            const target = { ...repo, issue_number: number };
+            const comments = await github.paginate(issues.listComments, target);
+            const existing = comments.find(c =>
+              c.user?.login === 'github-actions[bot]' && c.body?.startsWith(marker));
+            if (existing) {
+              await issues.updateComment({ ...repo, comment_id: existing.id, body });
+            } else if (!closed && books.length) {
+              await issues.createComment({ ...target, body });
+            }
