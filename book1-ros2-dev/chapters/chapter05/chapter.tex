@@ -1,0 +1,12 @@
+\chapter{机器人建模、坐标变换与可视化}\label{ch:05}
+
+在矿山沙盘上完成一次挖掘，Joule~0 需要同时回答两个问题：铲斗在空间中到了哪里，以及每个连杆当前是什么姿态。第一个问题要靠坐标系和 TF，第二个问题要靠 URDF/Xacro 和关节状态。本章从位姿描述开始，逐步建立挖掘机的多连杆模型，再把它和真机关节状态、RViz2 显示连接起来。
+
+\begin{introduction}[本章学习目标]
+  \item 读懂多连杆坐标系与位姿。
+  \item 能建立 URDF/Xacro 并发布 TF。
+  \item 能联动状态发布器与 RViz2。
+  \item 能排查真机姿态异常。
+\end{introduction}
+
+\AutoLoadSections{05}

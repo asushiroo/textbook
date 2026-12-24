@@ -1,0 +1,189 @@
+\section{joint\_state\_publisher 与 robot\_state\_publisher 联动}\label{sec:05-04}
+
+\renewcommand{\lstlistingname}{代码}
+
+在实验台上调 Joule~0 时，常见的一幕是：URDF 已经加载，RViz2 里也能看到整台挖掘机，但你拖动 \code{joint_state_publisher_gui} 的滑块，动臂、斗杆和铲斗却没有反应。模型本身没坏，缺的是把关节位置送进 TF 树的链路。这一节我们就把 \code{joint_state_publisher} 和 \code{robot_state_publisher} 接起来，看看关节状态怎样变成模型姿态。
+
+\begin{boundarybox}[接口名称待真机核验]
+本节用到的 \code{/joint_states}、\code{/robot_description} 是 ROS~2 的通用接口；\code{base_link}、\code{boom_link} 以及 \code{turret_joint} 等示例关节名，暂按 \code{context/ros2_interfaces.md} 中的草稿约定书写。接真机前请用 \code{ros2 topic list -t}、\code{ros2 param list} 和实际模型文件再核对一次。
+\end{boundarybox}
+
+\subsection{两个节点各管一头}
+
+\code{joint_state_publisher} 通常用于没有真实编码器反馈的场合。它从机器人描述中读取可动关节列表，向 \code{/joint_states} 发布一组关节位置；带界面的 \code{joint_state_publisher_gui} 提供滑块，便于逐个改变关节并观察连杆姿态。你可以把它想成台架上的手动旋钮：旋钮给出的数值只是调试输入，不是设备读数。模型调试时，这种输入能较快暴露 URDF 中的关节轴、零位和连接关系问题；接上真机后，它就不应再出现在状态链路上。
+
+\code{robot_state_publisher} 接收两部分信息：\code{robot_description} 参数中的 URDF，以及 \code{/joint_states} 上的关节状态。它按 URDF 的父子关系计算机器人各 link 的姿态，固定关节作为静态变换发布到 \code{/tf_static}，可动关节作为动态变换发布到 \code{/tf}。真实设备运行时，这条链路保持不变，只是 \code{/joint_states} 的发布者由关节状态发布器换成设备驱动。两个发布者同时存在时，消息会在调试值和真实值之间交替，模型姿态也就失去可信度。
+
+\begin{definition}[机器人状态发布器]
+机器人状态发布器（\code{robot_state_publisher}）根据 \code{robot_description} 中的 URDF 和 \code{/joint_states} 中的关节位置，计算并发布各连杆的 TF 变换。它不产生关节状态，也不控制机器人。
+\end{definition}
+
+关节状态发布器或设备驱动提供 \code{/joint_states}，机器人状态发布器把状态与模型合成为 TF，RViz2 再按 TF 和模型描述显示结果。表~\ref{tab:05-04-jsp-rsp} 列出了主要组件，图~\ref{fig:05-04-jsp-rsp-flow} 给出了对应的数据流。
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \caption{关节状态、机器人状态发布器与 RViz2 的职责}
+  \label{tab:05-04-jsp-rsp}
+  \begin{tabularx}{\linewidth}{L{3.0cm}Y Y L{2.7cm}}
+    \toprule
+    组件 & 输入 & 输出 & 用途 \\
+    \midrule
+    关节状态发布器（GUI） & URDF 中的可动关节 & \code{/joint_states} & 生成调试状态 \\
+    机器人状态发布器 & \code{robot_description} 参数、\code{/joint_states} & \code{/tf}、\code{/tf_static}、\code{/robot_description} & 计算连杆 TF \\
+    真机驱动 & 编码器、控制反馈 & \code{/joint_states} & 提供实际状态 \\
+    RViz2 & \code{/tf}、\code{/tf_static}、模型 & 画面显示 & 检查模型与 TF \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\begin{figure}[htbp]
+  \centering
+  \begin{tikzpicture}[
+      every node/.style={font=\small},
+      lbl/.style={font=\scriptsize, text=structurecolor}
+    ]
+    \node[block] (urdf) at (0,2.4) {URDF/Xacro};
+    \node[block] (rsp) at (4.2,2.4) {机器人状态发布器};
+    \node[topicbox] (tf) at (8.3,2.4) {/tf, /tf\_static};
+    \node[block] (rviz) at (12.1,2.4) {RViz2};
+    \node[block] (jsp) at (0,0) {关节状态发布器\\/ GUI};
+    \node[topicbox] (js) at (4.2,0) {/joint\_states};
+    \node[warnbox] (driver) at (0,-1.6) {真机驱动};
+    \draw[flow] (urdf) -- node[above,lbl]{参数} (rsp);
+    \draw[flow] (jsp) -- (js);
+    \draw[flow] (js) -- (rsp);
+    \draw[flow] (rsp) -- (tf);
+    \draw[flow] (tf) -- (rviz);
+    \draw[tfstatic] (driver) -- (js);
+  \end{tikzpicture}
+  \caption{关节状态、TF 树和 RViz2 的主要数据流。URDF/Xacro 通过 \code{robot_description} 参数交给机器人状态发布器；虚线表示真机驱动替代关节状态发布器。}
+  \label{fig:05-04-jsp-rsp-flow}
+\end{figure}
+
+\subsection{从关节状态到 TF 树}
+
+\code{/joint_states} 的消息类型为 \code{sensor_msgs/msg/JointState}。消息中的 \code{name} 给出关节名称，\code{position} 给出对应关节的位置；\code{velocity} 和 \code{effort} 分别是速度和力矩，在显示任务中未必使用，但有些驱动仍会填写。机器人状态发布器根据名称把消息项与 URDF 中的关节对应起来。名称不一致时，即使数组长度相同，相应连杆的变换也不会更新。因此，5.3 节确定的关节名称、关节类型和零位约定，要在状态发布环节保持原样。
+
+\lab 先不急着拖动滑块。另开一个终端，把当前的关节状态打印出来：
+
+\begin{lstlisting}[style=terminal]
+$ ros2 topic echo /joint_states --once
+name: [turret_joint, boom_joint, arm_joint, bucket_joint]
+position: [0.0, 0.18, -0.32, 0.06]
+\end{lstlisting}
+
+\checkresult 输出的 \code{name} 应当与 5.3 节模型中的可动关节一一对应；\code{position} 的个数与名称个数相同。拖动 GUI 中的某个关节后，再执行一次同样的命令，对应数值应当变化。上面的数值是示意结果，实际值以你的模型和滑块位置为准。
+
+旋转关节的 \code{position} 以弧度表示，移动关节以米表示。固定关节不需要关节状态，机器人状态发布器会把它们作为静态变换发布；可动关节的变换随关节状态更新。机器人状态发布器的 \code{publish_frequency} 参数默认将动态 TF 的发布频率限制在 20\,Hz，关节状态发布器的默认发布频率约为 10\,Hz。模型预览通常用不到更高的频率；如果要测试高频同步，需要同时关注这两个频率，不能只看话题是否在发布。
+
+消息头中的时间戳与频率同样影响显示。真机调试通常使用系统时间；进入仿真后，参与 TF 发布和查询的节点要统一使用 \code{use_sim_time}，并由 \code{/clock} 提供时间。时间戳停止更新时，模型会停在旧姿态，tf2 查询可能出现过期提示。用 \code{ros2 topic echo /joint_states --once} 连续查看几次，可以直接观察时间戳是否在前进。
+
+话题 QoS 也需要在联调时核对。发布端与订阅端的可靠性、历史深度不匹配时，\code{ros2 topic list} 仍能看到话题，订阅端却可能收不到数据。\code{ros2 topic info /joint_states -v} 会列出两端配置，便于判断问题是否出在通信层。节点和话题都在、模型却不动的情况，有时就来自这里。
+
+\begin{example}[关节名称不一致]
+URDF 中的关节名为 \code{boom_joint}，而某个状态源发布的分量名为 \code{boom}。机器人状态发布器不会把 \code{boom} 的位置赋给 \code{boom_joint}，\code{boom_link} 的变换会停在初始状态。用 \code{ros2 topic echo /joint_states --once} 查看 \code{name} 列表，再与 URDF 中的关节名对照，就能发现拼写或命名规则不一致。修复应发生在状态源或 URDF 上；修改 Fixed Frame 或 RViz2 显示项不能解决名称映射问题。
+\end{example}
+
+\begin{safetybox}[模型调试工具不是安全装置]
+关节状态发布器只用于模型检查，不能代替驱动、安全节点或安全判断。接入真机前，请确认设备处于允许状态，并停止模型预览发布。
+\end{safetybox}
+
+\subsection{把模型预览跑起来}
+
+一个只用于模型预览的 launch 文件需要完成三件事：把 Xacro 展开成 \code{robot_description}，启动机器人状态发布器，并把关节状态 GUI 和 RViz2 一起拉起来。这段代码给出最小骨架，模型路径需要替换为 5.3 节生成的文件。
+
+\begin{lstlisting}[style=bookcode, caption={用于模型预览的最小 launch 文件}, label={lst:05-04-preview-launch}]
+from launch import LaunchDescription
+from launch.substitutions import Command
+from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
+
+def generate_launch_description():
+    model_path = "/path/to/robot.urdf.xacro"
+    robot_description = ParameterValue(
+        Command(["xacro ", model_path]),
+        value_type=str,
+    )
+    return LaunchDescription([
+        Node(
+            package="robot_state_publisher",
+            executable="robot_state_publisher",
+            parameters=[{"robot_description": robot_description}],
+        ),
+        Node(
+            package="joint_state_publisher_gui",
+            executable="joint_state_publisher_gui",
+        ),
+        Node(
+            package="rviz2",
+            executable="rviz2",
+        ),
+    ])
+\end{lstlisting}
+
+这段 launch 文件可以分三块来读：开头四行导入 \code{launch} 与 \code{launch_ros} 的接口；\code{generate_launch_description()} 把 Xacro 展开成一个字符串参数；最后的 \code{LaunchDescription} 按顺序启动三个节点。机器人状态发布器先启动，关节状态 GUI 随后订阅它发布的 \code{/robot_description}。\code{Command} 负责调用 \code{xacro}，\code{ParameterValue} 把展开结果包成字符串；实际项目通常把模型路径放进 launch 参数，或用 \code{FindPackageShare} 拼接，避免写死绝对路径。
+
+\lab 启动后，先在终端确认节点和话题是否出现：
+
+\begin{lstlisting}[style=terminal]
+$ ros2 node list
+$ ros2 topic echo /joint_states --once
+$ ros2 run tf2_tools view_frames
+$ ros2 run tf2_ros tf2_echo base_link boom_link
+\end{lstlisting}
+
+只看 \code{ros2 node list} 只能说明进程存在，不能说明消息已经接通；\code{ros2 node info /robot_state_publisher} 可以列出它的订阅与发布，\code{ros2 topic info /joint_states -v} 可以查看 QoS 和发布端与订阅端的数量。确认节点出现后，再用 \code{ros2 topic echo} 看关节状态，用 \code{view_frames} 看 TF 树，用 \code{tf2_echo} 看一条具体变换。
+
+打开关节状态 GUI 并缓慢拖动某一个关节时，机器人状态发布器应当收到新的状态，RViz2 中的对应连杆也应随之改变。若模型已经在 RViz2 中出现但不动，先用 \code{ros2 topic echo /joint_states --once} 确认消息是否真的在更新，再检查 RViz2 的显示设置；若 TF 树中缺少某个连杆，则回到模型和关节名称的对应关系上排查。
+
+\begin{example}[观察一根关节的联动]
+启动模型预览后，在 GUI 中缓慢改变一个关节的角度，同时另开一个终端观察该关节对应的父子连杆变换。以示例帧名 \code{base_link} 和 \code{boom_link} 为例，可以运行 \code{ros2 run tf2_ros tf2_echo base_link boom_link}。当 GUI 中关节角度变化时，终端里的平移和旋转应当发生变化；若数值不变，说明 TF 更新或消息订阅链路上仍有问题。
+\end{example}
+
+\subsection{从模型预览切到真机}
+
+从模型预览切换到真机时，只需更换关节状态的来源，TF 链路可以保持原样。设备驱动开始向 \code{/joint_states} 发布实际状态后，关节状态发布器和 GUI 都应退出；机器人状态发布器仍按原来的 \code{robot_description} 计算 TF。若旧的状态发布器没有停止，模型可能一会儿跟随滑块、一会儿跟随设备，画面来回跳动，甚至会掩盖真正的设备问题。\code{ros2 topic info /joint_states -v} 能看到发布者数量，确认这一点比观察画面更直接。
+
+切换顺序也值得固定下来：先在安全状态下停止 GUI，再启动设备驱动，最后确认发布者只剩一个。如果先启动驱动再停 GUI，会短暂出现两个发布者，这段时间的 TF 数值不能作为调试依据。
+
+设备侧的状态还要与模型约定对齐。关节名称要逐个对应，旋转关节使用弧度，移动关节使用米；零点和方向也应在驱动或状态转换环节处理。名称、单位或零位不一致时，模型会出现缺件、角度偏移或方向相反，这些问题与 TF 树本身无关。
+
+有些驱动只发布轴、轮或部分关节的状态。遇到这种情况，要确认模型中的其余可动关节是否由同一驱动补充，或由另一个状态源汇总后再发布。不能为了补齐显示而重新打开 GUI，因为那会把调试值与真实值混在一起。真机联调时，关节状态的来源应当唯一，缺失的关节要么被补全，要么在模型或启动配置中明确说明暂不显示。
+
+表~\ref{tab:05-04-preview-vs-real} 把模型预览和真机运行的主要差别放在一起，切换启动配置时可以逐项核对。
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \caption{模型预览与真机运行的差异}
+  \label{tab:05-04-preview-vs-real}
+  \begin{tabularx}{\linewidth}{L{3.0cm}Y Y}
+    \toprule
+    项目 & 模型预览 & 真机运行 \\
+    \midrule
+    关节状态来源 & 关节状态发布器（GUI） & 设备驱动 \\
+    关节状态发布器 & 启动 & 停止 \\
+    机器人状态发布器 & 启动 & 启动 \\
+    主要用途 & 检查模型、TF 和显示配置 & 观察设备实际状态 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\subsection{给下一次联调留一份基线}
+
+模型预览结束后，应该留下能够复用的联调基线。它至少包括 URDF/Xacro 文件版本、launch 文件、节点与话题清单、\code{/joint_states} 中的关节名集合、TF 树的检查结果和 RViz2 的显示配置。只记住“模型能动”这一结论，下次模型或驱动变化后，仍要重新确认所有环节。
+
+基线的用处在于比较。换一版 URDF、改一个关节名或升级驱动后，可以用原来的 launch 再做一次预览联调：若新版缺件而旧版正常，问题通常落在模型或名称映射；若模型能显示而 TF 查询失败，则把重点放到时间戳和 TF 树；若节点、话题都存在但画面不动，则检查 \code{/joint_states} 的发布者和 QoS。把改动与对应现象记录下来，比只保留一张最终截图更容易追溯。
+
+对于课程实验，预览基线还应包含安全边界：哪些关节允许在模型预览中改变，真机接入时哪些关节需要先锁定，由谁确认设备状态。模型调试和真机运行使用同一套文件名、关节名和 RViz2 配置，可以减少把预览结果误当成真机结果的概率。
+
+预览基线还应写清 RViz2 的模型来源。RobotModel 的模型来源与 TF 树是两套信息；模型能看到一部分，不代表 TF 查询完整。只看到模型出现就认为联动成功，容易把模型显示和 TF 发布混为一谈。基线中记录 Fixed Frame、模型来源和模型文件版本，真机接入前再核对一次，可以避免旧文件或错误来源被继续使用。
+
+预览 launch、真机 launch 和 RViz2 配置最好分开保存，并用文件名区分用途。同一个 launch 文件里既启动 GUI 又启动设备驱动，会让操作者很难判断当前状态由谁发布；把切换关系写清楚，比在文件里加注释开关更可靠。
+
+\begin{problemset}[5.4 练习]
+  \item 只启动 \code{robot_state_publisher}，能否在 RViz2 中看到随关节变化的模型？还需要哪些节点或数据？
+  \item 真机运行时，如果 \code{joint_state_publisher_gui} 没有停止，模型会出现什么现象？如何用命令确认？
+  \item 设备驱动只发布部分关节，而 URDF 中还有未发布的可动关节，RViz2 中会出现什么现象？应当怎样检查？
+\end{problemset}
