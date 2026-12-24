@@ -1,0 +1,271 @@
+\section[服务质量策略（QoS）配置]{服务质量策略（QoS）配置：可靠性、持久性与失联感知（Liveliness）}
+\label{sec:04-02}
+
+在第 4.1 节的练习中，终端 A 每秒发布 5 条消息。现在保持终端 A 不动，在终端 B 把订阅命令中的 \texttt{best\_effort} 改成 \texttt{reliable}。本想让接收更可靠，屏幕上却连一条角度消息也看不到。此时再查话题，发布者仍在。问题出在哪里？
+
+\begin{introduction}[本节目标]
+  \item 能对照两端配置判断能否接收消息
+  \item 能验证后加入的订阅者能否读到旧值
+  \item 能用回调记录发布者存活状态的变化
+  \item 能区分发布者失联与观测停止更新
+\end{introduction}
+
+\subsection{发布端提供什么，订阅端要求什么}
+
+第 2 章建立接口清单时，我们在同一话题下分别记录了发布端和订阅端的服务质量（Quality of Service，QoS）配置。要解释开头的现象，先从两端各找出一项，比较它们的可靠性（Reliability）。
+
+\begin{definition}[请求与提供]
+订阅端提出接收消息所需的条件，发布端说明能够提供的条件。对于按请求与提供规则匹配的策略，发布端须满足订阅端的要求。只要其中一项不满足，这一对端点就不能匹配。
+\end{definition}
+
+尽力而为（Best Effort）允许个别样本丢失。可靠传输（Reliable）使用确认、重传等机制，尽可能把缺失的样本补给接收端。若发布端只提供 Best Effort，订阅端单方面要求 Reliable，发送方不会因此增加重传功能。反过来，要求较低的订阅端可以接收可靠发布者发来的消息。
+
+\begin{table}[htbp]
+\centering
+\caption{可靠性策略的四种组合（其余匹配条件均满足）}
+\label{tab:04-02-rel}
+\begin{tabular}{lll}
+\toprule
+发布端提供 & 订阅端请求 & 能否匹配及其原因\\
+\midrule
+Best Effort & Best Effort & 能，双方都允许丢失样本\\
+Best Effort & Reliable & 不能，发布端无法满足可靠传输要求\\
+Reliable & Best Effort & 能，发布端提供的条件已满足请求\\
+Reliable & Reliable & 能，双方采用可靠传输\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{example}[两个窗口为何显示不同]
+状态监测节点请求 Reliable，终端中的 \texttt{ros2 topic echo} 请求 Best Effort。两者订阅同一个状态话题，唯一的发布者提供 Best Effort。哪个窗口能显示角度？若只把发布端换成 Reliable，结果怎样？
+\end{example}
+
+\begin{solution}\quad
+在表~\ref{tab:04-02-rel} 中固定第一列，分别查第二列。起初只有命令行窗口能显示角度。改用 Reliable 发布后，两对端点都能匹配。因此，命令行工具读到了角度，只能说明它自己的订阅条件得到了满足。
+\end{solution}
+
+\paragraph{消息到达以后}
+假设动臂角度每隔 $0.2$ 秒更新一次，显示程序却要用 $0.5$ 秒处理一帧。即使传输过程中没有丢包，回调也可能来不及逐条处理。若显示窗口只关心最近的姿态，可将订阅端的历史策略（History）设为 Keep Last，深度（Depth）设为 1。这样最多保留一条待取样本，已经进入回调的旧值仍会处理完。需要逐条留存的数据，应另行核对处理能力和缺失记录。
+
+\subsection{实践：复现能发现话题却收不到消息的现象}
+
+按第 4.1.4 节在终端 A、B 加载环境，保持本机发现范围，不启动设备桥接程序。以下练习在同一时刻只保留一个发布者。先在两个终端中分别给话题名取一个简短的变量名。
+
+\begin{samepage}
+\begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
+T=/joule0_lab/state41
+\end{Verbatim}
+\end{samepage}
+
+\paragraph{（1）保留原来的发布端}
+在终端 A 重新运行第 4.1.4 节第（2）步的发布命令。有些开发机尚未安装 \texttt{jlrobot\_interfaces}，可改用下列命令，只传送一个模拟角度。两种发布命令任选其一。若换用标准消息，应先结束原来的发布和订阅，避免同名话题出现两种类型。
+
+\begin{samepage}
+\begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
+ros2 topic pub -r 5 --qos-reliability best_effort \
+  "$T" std_msgs/msg/Float64 "{data: 12.5}"
+\end{Verbatim}
+\end{samepage}
+
+\paragraph{（2）让订阅端请求可靠传输}
+在终端 B 查看发布者数量、消息类型和可靠性。确认发布者只有一个，且可靠性为 Best Effort，再运行第二条命令。若没有消息，观察数秒，记下提示，按 Ctrl+C 结束本次订阅。
+
+\begin{samepage}
+\begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
+ros2 topic info -v "$T"
+ros2 topic echo "$T" --once --qos-reliability reliable
+\end{Verbatim}
+\end{samepage}
+
+在支持不兼容事件提示的环境中，可能看到下列信息。末尾的 \texttt{RELIABILITY} 指明了需要核对的策略。不同中间件输出的文字可能不同。若没有提示，不能单凭等待时间判定原因。
+
+\begin{samepage}
+\begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
+Last incompatible policy: RELIABILITY
+\end{Verbatim}
+\end{samepage}
+
+\paragraph{（3）只改变订阅端的可靠性}
+保持终端 A 运行，在终端 B 执行下列命令。收到一条消息后，命令自动退出。使用原接口时按键名读取动臂角度；使用标准消息时直接读取 \texttt{data}。
+
+\begin{samepage}
+\begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
+ros2 topic echo "$T" --once --qos-reliability best_effort
+\end{Verbatim}
+\end{samepage}
+
+\begin{table}[htbp]
+\centering
+\caption{同一发布者下两次订阅的记录（本机标准消息实验）}
+\label{tab:04-02-echo}
+\begin{tabular}{llll}
+\toprule
+发布端 & 订阅端 & 终端 B 的记录 & 解释\\
+\midrule
+Best Effort & Reliable & 提示 \texttt{RELIABILITY}，无读数 & 两端未匹配\\
+Best Effort & Best Effort & \texttt{data: 12.5} & 收到一条模拟消息\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+表~\ref{tab:04-02-echo} 中的两次试验使用 ROS 2 Jazzy 和 Fast DDS。第二次读到的 $12.5$ 是在发布命令中填入的常数。标准消息没有设备会话和观测时间戳，只能用来检验端点能否通信。
+
+\paragraph{（4）交换两端的条件}
+在终端 A 按 Ctrl+C，把发布命令中的 \texttt{best\_effort} 改为 \texttt{reliable} 后重新运行。先预测两条订阅命令的结果，再逐条验证。若结果与表~\ref{tab:04-02-rel} 不符，保持订阅运行，另开同环境终端查看两端实际采用的策略。练习结束后，停止发布。
+
+\subsection{持久性与后加入的订阅者}
+
+假设监测界面上有一栏显示当前工作模式。程序只在模式改变时发布一次。教师先将模拟模式设为“观察”，学生随后才打开界面。即使两端都选了 Reliable，学生也可能要等到下一次切换才能看到模式。这里要解决的是订阅者加入以前发布的消息能否补发，涉及持久性（Durability）。
+
+\begin{definition}[持久性]
+易失（Volatile）方式不要求向后加入的订阅者补发历史样本。瞬态本地（Transient Local）方式由发布端保留一定的历史样本，供请求该方式的后加入订阅者读取。可补发的范围还受历史策略、深度和样本有效期等条件限制。
+\end{definition}
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,font=\small]
+  \foreach \h/\name in {0/模式发布者,-1/订阅者甲,-2/订阅者乙}{
+    \node[anchor=east,structurecolor] at (-.15,\h) {\name};
+    \draw[->,>=stealth,structurecolor!65] (0,\h) -- (11.4,\h);
+  }
+  \draw[dashed,structurecolor!55] (4,.3) -- (4,-2.35);
+  \node[above] at (4,.3) {甲、乙加入};
+  \foreach \x/\name in {1/观察,9/练习}{
+    \fill[structurecolor] (\x,0) circle (2pt);
+    \node[above] at (\x,0) {\name};
+  }
+  \foreach \x/\h/\name in {9/-1/练习,9/-2/练习,4.65/-2/观察}{
+    \fill[main] (\x,\h) circle (2pt);
+    \node[above,main] at (\x,\h) {\name};
+  }
+  \node[above,second] at (6,-1) {等待下一条};
+  \node[above,structurecolor] at (11,0) {时间};
+\end{tikzpicture}
+\caption{发布端保留最近一次模式。甲请求 Volatile，乙请求 Transient Local}
+\label{fig:04-02-late}
+\end{figure}
+
+图~\ref{fig:04-02-late} 中，甲、乙都能与发布端匹配。乙先读到保留的“观察”，甲要等到“练习”发布。若把发布端改为 Volatile，甲仍可接收新消息，乙的持久性要求却无法得到满足。
+
+\paragraph{（1）先发布，后订阅}
+在终端 A 运行下列命令。这里的 \texttt{observe} 是供界面显示的模拟值。选项 \texttt{-w 0} 使发布者无需等待订阅者就发出消息，\texttt{--keep-alive 60} 使它在发布一次后继续存在 60 秒。深度为 1，只保留最近一个模式值。
+
+\begin{samepage}
+\begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
+ros2 topic pub --once -w 0 --keep-alive 60 \
+  --qos-reliability reliable --qos-durability transient_local \
+  --qos-history keep_last --qos-depth 1 \
+  /joule0_lab/mode42 std_msgs/msg/String "{data: observe}"
+\end{Verbatim}
+\end{samepage}
+
+\paragraph{（2）分别扮演甲、乙}
+等终端 A 显示已发布第 1 条消息，在它退出前，在终端 B 依次运行下列命令。第一条订阅等待 3 秒后结束，第二条应能读到 \texttt{observe}。若操作超时，重新启动终端 A，再做一轮。
+
+\begin{samepage}
+\begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
+M=/joule0_lab/mode42
+ros2 topic echo "$M" std_msgs/msg/String --once --timeout 3 \
+  --qos-reliability reliable --qos-durability volatile
+ros2 topic echo "$M" std_msgs/msg/String --once --timeout 3 \
+  --qos-reliability reliable --qos-durability transient_local
+\end{Verbatim}
+\end{samepage}
+
+\paragraph{思考}
+若界面重启时收到上一次的模式值，可以将它显示为“最近一次报告的模式”。若指令接收程序重启时收到上一次的动臂运动目标，还能直接执行吗？对运动指令，一般采用 Volatile，并核对当前会话、控制租约和序号，防止误用旧目标。
+
+\subsection{失联感知与观测超时}
+
+终端 B 已经连续收到过几条动臂角度，随后安静下来。可能是状态发布程序退出了，也可能是程序仍在运行，采集角度的回调却被阻塞。要定位故障，可以先问两个问题。发布者最近有没有声明自己仍然存活？监测节点最近有没有收到新的有效观测？
+
+\begin{definition}[存活性与租期]
+存活性（Liveliness）描述发布者如何表明自己仍然存在。租期（Lease Duration）规定允许两次存活声明相隔的最长时间。超过约定时间仍未得到声明时，订阅端可通过存活性变化事件获知发布者的状态发生了变化。
+\end{definition}
+
+自动方式（Automatic）由中间件维护存活状态。即使负责读取动臂角度的代码已经停止更新，中间件仍可能正常工作。按话题手动方式（Manual by Topic）则要求相应的发布者通过发布消息或调用 \texttt{assert\_liveliness()} 表明自己仍然存活。调用这个方法时无需发送一个角度值。
+
+这里的租期与第 2 章申请控制权时用到的控制租约含义不同。前者用于判断发布者是否存活，后者用于判断某个客户端是否有权控制设备。监测节点收到存活声明，不能据此认定指令发布节点仍持有控制权。
+
+\begin{example}[租期怎样匹配]
+一个发布者采用 Manual by Topic，提供的租期为 $1$ 秒。甲、乙两个订阅者都请求相同的存活方式，甲允许两次声明间隔最长为 $2$ 秒，乙只允许 $0.5$ 秒。若其余条件均满足，谁能与发布者匹配？
+\end{example}
+
+\begin{solution}\quad
+发布者承诺的最长间隔越短，越容易满足订阅者的要求。甲可以等 $2$ 秒，发布者承诺在 $1$ 秒内声明，符合要求。乙最多只等 $0.5$ 秒，发布端提供的条件不足。即使实测每隔 $0.2$ 秒就有一条消息，也不能用实测间隔代替配置中的承诺。
+\end{solution}
+
+\paragraph{订阅端怎样记录变化}
+在第 3 章的状态监测节点中，角度消息由订阅回调处理。要记录存活状态，还可以在创建订阅时登记一个事件回调。下面摘录配套程序 \texttt{examples/chapter04/liveliness42.py} 中的写法。为便于观察，练习话题每次只传一个计数值。
+
+\begin{samepage}
+\begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
+qos = QoSProfile(
+    depth=1, liveliness=LivelinessPolicy.MANUAL_BY_TOPIC,
+    liveliness_lease_duration=Duration(seconds=1))
+
+def changed(event):
+    log(f'alive={event.alive_count}  not_alive={event.not_alive_count}')
+
+node.create_subscription(
+    UInt32, topic, lambda msg: log(f'seq={msg.data}'), qos,
+    event_callbacks=SubscriptionEventCallbacks(liveliness=changed))
+\end{Verbatim}
+\end{samepage}
+
+\texttt{alive\_count} 和 \texttt{not\_alive\_count} 分别统计当前被判定为存活和不存活的匹配发布者。事件回调在状态变化时执行。若每秒要在屏幕上刷新一次“距上次有效观测的时间”，应另设定时器检查本机时钟。消息中断后，订阅回调本身就不会再被触发。
+
+\subsection{实践：让发布者停发数据，再暂停存活声明}
+
+按第 4.1.4 节设置本机通信，在两个终端进入第一册根目录 \code{book1-ros2-dev}。本实验使用 \texttt{std\_msgs/msg/UInt32}。先在终端 B 启动订阅者，再在终端 A 启动发布者。
+
+\begin{samepage}
+\begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
+# B
+python3 examples/chapter04/liveliness42.py sub
+# A
+python3 examples/chapter04/liveliness42.py pub
+\end{Verbatim}
+\end{samepage}
+
+选项 \texttt{sub} 注册两个回调，分别记录消息和存活事件。选项 \texttt{pub} 启动定时器，每隔 $0.2$ 秒把计数值加 1。遮住表~\ref{tab:04-02-phases} 最后一列，预测何时会报告失联，再核对终端 B 的输出。
+
+\begin{table}[htbp]
+\centering
+\caption{发送数据与声明存活的对照实验}
+\label{tab:04-02-phases}
+\begin{tabular}{clll}
+\toprule
+计数值 & 发布者的操作 & 订阅端有无新数据 & 发布者状态\\
+\midrule
+1～15 & 每次发布计数值 & 有 & 存活\\
+16～30 & 只调用 \texttt{assert\_liveliness()} & 无 & 仍存活\\
+31～45 & 既不发布，也不声明 & 无 & 租期届满后失去存活状态\\
+46 起 & 恢复发布计数值 & 有 & 恢复存活\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+以下是终端 B 的一次实测记录。两端各自计时，复做时刻会有差异。计数恢复后，依次在终端 A、B 按 Ctrl+C 退出。
+
+\begin{samepage}
+\begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
+ 3.81 s  seq=14
+ 4.01 s  seq=15
+ 8.01 s  alive=0  not_alive=1
+10.21 s  alive=1  not_alive=0
+10.21 s  seq=46
+\end{Verbatim}
+\end{samepage}
+
+\paragraph{为什么隔了 4 秒才报告失联}
+终端 B 在 $4.01$ 秒收到计数值 15，直到 $8.01$ 秒才报告发布者不再存活。前 $3$ 秒内，发布者虽然没有发送计数值，却仍在逐次声明存活。最后一次声明后又过了约 $1$ 秒，租期才届满。若把这 $4$ 秒都算作中间件的失联检测时间，就把两段等待混在了一起。
+
+\paragraph{怎样发现角度已停止更新}
+假设练习中规定，超过 $0.6$ 秒没有新的有效观测就标记“数据超时”。收到有效新样本时，记下本机单调时钟读数；定时器用当前读数减去上次记录。按上面的时间推算，刚过 $4.61$ 秒就应满足超时条件，实际提示还要等下一次检查。这个阈值只供计算练习使用。
+
+\paragraph{本节小结}
+收不到第一条消息，先核对端点和 QoS 是否匹配。后来加入的订阅者需要读取旧值，还要检查持久性和历史缓存。曾经收到数据而后中断，应同时检查存活状态与观测时间戳。Joule 0 的状态监测程序还须核实会话、标定和角度字段，重复观测不能刷新有效观测计时。
+
+\paragraph{思考}
+连续两个 $12.5^\circ$ 可能对应两次采样，也可能来自重复发送。还要传哪些字段才能区分？下一节据此设计自定义消息。
