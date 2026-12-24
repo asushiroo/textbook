@@ -123,21 +123,31 @@ def read_boom(msg):
 在开发机上沿用第 2 章的接口包和通信域，练习话题为 \texttt{/joule0\_lab/state41}。不启动设备桥接程序和指令发布节点。练习中只填写角度数组和观测时间戳，消息没有有效的设备会话，不能用作真机控制依据。
 
 \paragraph{（1）准备两个终端}
-在终端 A、B 中分别执行下列命令。以下以安装了 ROS 2 Jazzy 的开发机为例，其他版本请替换第一行的发行版代号。若接口包安装在其他位置，将第二行换成该工作空间的环境加载命令。
+本章在 Ubuntu 24.04 LTS 开发机上使用 ROS 2 Jazzy Jalisco 和 Python 3.12。新开两个 Bash 终端，分别加载环境并核对发行版。通信域 51 仅供本机练习。
 
 \begin{samepage}
 \begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
 source /opt/ros/jazzy/setup.bash
-source ~/jlrobot_interfaces_ws/install/local_setup.bash
+echo "$ROS_DISTRO"
 export ROS_DOMAIN_ID=51
 export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 unset ROS_STATIC_PEERS
+\end{Verbatim}
+\end{samepage}
+
+两个终端都应输出 \texttt{jazzy}。若未安装设备接口包，可直接转到第 4.2.2 节使用标准消息。若已在下列工作空间用 Jazzy 构建接口包，在两端继续执行：
+
+\begin{samepage}
+\begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
+source ~/jlrobot_interfaces_ws/install/local_setup.bash
 ros2 interface show jlrobot_interfaces/msg/RobotState
 \end{Verbatim}
 \end{samepage}
 
+若工作空间路径不同，替换第一行的目录。若接口包由其他发行版构建，应先在 Jazzy 环境重新构建，避免混用不同发行版的接口库。
+
 \paragraph{（2）重复发布同一次观测}
-若未安装示例接口包，可先用第 4.2 节中的标准消息练习通信。核对接口定义中有下列三个字段后，在终端 A 运行发布命令。选项 \texttt{-r 5} 设定每秒发布 5 次。命令中给定的观测时间戳是一个常数。
+核对接口定义中有下列三个字段后，在终端 A 运行发布命令。选项 \texttt{-r 5} 设定每秒发布 5 次。命令中给定的观测时间戳是一个常数。
 
 \begin{samepage}
 \begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]

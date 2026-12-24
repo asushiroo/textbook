@@ -49,7 +49,7 @@ Reliable & Reliable & 能，双方采用可靠传输\\
 
 \subsection{实践：复现能发现话题却收不到消息的现象}
 
-按第 4.1.4 节在终端 A、B 加载环境，保持本机发现范围，不启动设备桥接程序。以下练习在同一时刻只保留一个发布者。先在两个终端中分别给话题名取一个简短的变量名。
+在终端 A、B 执行第 4.1.4 节的第一组命令，保持本机发现范围，不启动设备桥接程序。以下练习在同一时刻只保留一个发布者。先在两个终端中分别给话题名取一个简短的变量名。
 
 \begin{samepage}
 \begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
@@ -108,7 +108,7 @@ Best Effort & Best Effort & \texttt{data: 12.5} & 收到一条模拟消息\\
 \end{tabular}
 \end{table}
 
-表~\ref{tab:04-02-echo} 中的两次试验使用 ROS 2 Jazzy 和 Fast DDS。第二次读到的 $12.5$ 是在发布命令中填入的常数。标准消息没有设备会话和观测时间戳，只能用来检验端点能否通信。
+表~\ref{tab:04-02-echo} 中的两次试验使用 ROS 2 Jazzy 和 Fast DDS（\texttt{rmw\_fastrtps\_cpp}）。第二次读到的 $12.5$ 是在发布命令中填入的常数。标准消息没有设备会话和观测时间戳，只能用来检验端点能否通信。
 
 \paragraph{（4）交换两端的条件}
 在终端 A 按 Ctrl+C，把发布命令中的 \texttt{best\_effort} 改为 \texttt{reliable} 后重新运行。先预测两条订阅命令的结果，再逐条验证。若结果与表~\ref{tab:04-02-rel} 不符，保持订阅运行，另开同环境终端查看两端实际采用的策略。练习结束后，停止发布。
@@ -217,7 +217,7 @@ node.create_subscription(
 
 \subsection{实践：让发布者停发数据，再暂停存活声明}
 
-按第 4.1.4 节设置本机通信，在两个终端进入第一册根目录 \code{book1-ros2-dev}。本实验使用 \texttt{std\_msgs/msg/UInt32}。先在终端 B 启动订阅者，再在终端 A 启动发布者。
+按第 4.1.4 节的第一组命令设置本机通信，在两个终端进入第一册根目录 \code{book1-ros2-dev}。本实验使用 \texttt{std\_msgs/msg/UInt32}。先在终端 B 启动订阅者，再在终端 A 启动发布者。
 
 \begin{samepage}
 \begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
