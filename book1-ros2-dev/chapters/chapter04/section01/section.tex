@@ -1,20 +1,93 @@
 \section{话题（Topic）发布/订阅与设备状态/控制指令流}
 \label{sec:04-01}
 
-指令窗口给出 $13.0^\circ$ 的目标，状态窗口连续三次显示 $12.5^\circ$。动臂（俗称大臂）还没有动，还是监测节点反复读到了同一次观测？我们从第 2 章的两个终端查起。
+矿山沙盘旁有一块监视屏，远程操作台上还有一块。两块屏都要显示动臂角度。再接入一台记录数据的电脑，需要请设备端再发一路消息吗？我们先用两个终端试一试。
 
 \begin{introduction}[本节目标]
-  \item 能根据发布者和订阅者判断消息流向
-  \item 能按键名读取动臂角度，辨认重复观测
+  \item 能从端点信息判断状态与指令的流向
+  \item 能按关节名取值，区分重复观测和新观测
 \end{introduction}
 
-\subsection{从两个终端看消息的流向}
+\subsection{先让两个终端交换一条关节状态}
 
-\begin{boundarybox}[待真机实测核验（附录 C）]
-沿用第 2 章样例中的 \code{jlrobot_interfaces} 消息，角度用度表示。真机的话题、单位、会话与控制权限以实测为准。第 5 章标准消息中的转动关节位置用弧度表示。
-\end{boundarybox}
+本节用 Ubuntu 24.04 LTS、ROS 2 Jazzy Jalisco 和 Python 3.12。把终端 A 当作沙盘旁的采集程序，终端 B 当作操作台。我们用标准关节状态消息 \code{sensor_msgs/msg/JointState} 模拟读数，不需要设备接口包。请关闭设备桥接程序，只在本机练习。
 
-在终端 A 中运行 \texttt{ros2 topic echo} 时，命令行工具创建了一个订阅者。此时再启动状态监测节点，两个订阅者都可以收到设备发来的状态消息。关闭终端 A，监测节点仍可继续接收。设备端需要为每个观察者分别设置一个话题吗？
+\paragraph{（1）给两个终端做同样的设置}
+新开两个 Bash 终端，在两端分别执行下列命令。后面的练习都用变量 \texttt{T} 表示话题名，\texttt{M} 表示消息类型。
+
+\begin{samepage}
+\begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
+source /opt/ros/jazzy/setup.bash
+echo "$ROS_DISTRO"
+export ROS_DOMAIN_ID=51
+export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+unset ROS_STATIC_PEERS
+T=/joule0_lab/state41
+M=sensor_msgs/msg/JointState
+\end{Verbatim}
+\end{samepage}
+
+第二行应输出 \texttt{jazzy}。这里选 51 作为练习用的通信域，发现范围限制在本机。若换了终端，记得重新执行这一组命令，尤其不要漏掉最后两行。
+
+\paragraph{（2）在终端 A 发布}
+假设采集程序在第 8 秒读到了斗杆和动臂的位置。为了看清同一条观测被反复发送时会发生什么，先把采样时刻和两个角度都固定下来。
+
+\begin{samepage}
+\begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
+ros2 topic pub -r 5 --qos-reliability best_effort "$T" "$M" \
+  "{header: {stamp: {sec: 8, nanosec: 0}},
+    name: [arm_joint, boom_joint], position: [0.663225, 0.218166]}"
+\end{Verbatim}
+\end{samepage}
+
+终端 A 会逐条打印发布记录。\texttt{-r 5} 让命令每秒发布 5 次。数一数终端里递增的发布次数，再看每条消息的 \texttt{stamp}。发布了 5 次，采样时刻变过几次？这里先让收发两端都用 \texttt{best\_effort}，下一节再改变它。
+
+\paragraph{（3）在终端 B 找到发布者}
+保持终端 A 运行，在终端 B 查询这个话题。下面摘录一次实验中与发布端有关的四行输出。
+
+\begin{samepage}
+\begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
+ros2 topic info -v "$T"
+\end{Verbatim}
+\end{samepage}
+\begin{samepage}
+\begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
+Type: sensor_msgs/msg/JointState
+Publisher count: 1
+Endpoint type: PUBLISHER
+  Reliability: BEST_EFFORT
+\end{Verbatim}
+\end{samepage}
+
+第一行告诉我们该用哪种消息结构读数据。第二行表明只发现了一个发布者。第三、四行要连着看，可靠性是这个发布端提供的条件。如果有两个发布者，先查明它们各自的节点名，再解释接收频率。
+
+\paragraph{（4）读一条消息}
+在终端 B 中订阅一次。选项 \texttt{--once} 使命令在收到第一条消息后退出，终端 A 仍会继续发布。
+
+\begin{samepage}
+\begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
+ros2 topic echo "$T" "$M" --once --qos-reliability best_effort
+\end{Verbatim}
+\end{samepage}
+
+下面是输出中的关节名称和位置。两行名称与两行数值按下标一一对应。
+
+\begin{samepage}
+\begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
+name:
+- arm_joint
+- boom_joint
+position:
+- 0.663225
+- 0.218166
+\end{Verbatim}
+\end{samepage}
+
+动臂（俗称大臂）的名称是 \texttt{boom\_joint}，在第二项，所以应取第二个数。转动关节位置用弧度表示。换算成操作员习惯的角度，得到 $0.218166\times180^\circ/\pi\approx12.5^\circ$。如果直接把读数后面加上度数符号，屏幕显示的就只有约 $0.22^\circ$。
+
+\subsection{从一个发布者到多个订阅者}
+
+去掉上一条命令中的 \texttt{--once}，让终端 B 持续显示。另开终端 C，按第 4.1.1 节第（1）步设置环境，执行同样的持续订阅命令。现在在终端 B 按 Ctrl+C。你会看到，终端 C 仍在显示以弧度为单位的关节位置。终端 A 的发布命令从头到尾都没有改动。观察完毕，先停 C，再停 A。
 
 \begin{definition}[话题]
 话题（Topic）是 ROS 2 中按名称区分的消息通道。发布者向话题写入某一类型的消息，订阅者从该话题接收消息。一个话题可以有多个发布者和多个订阅者。两端要交换消息，还需满足类型和服务质量策略等匹配条件。
@@ -41,6 +114,10 @@
 \label{fig:04-01-flow}
 \end{figure}
 
+\begin{boundarybox}[第 2 章示例接口与本机练习的区别]
+表~\ref{tab:04-01-direction} 沿用第 2 章样例中的 \code{jlrobot_interfaces}。其中带 \code{.angle_deg} 后缀的字段用度表示。刚才发布的 \code{JointState} 用弧度表示转动关节位置。两种消息不能直接互换。真机的话题、单位、会话与控制权限仍待按附录 C 核验。
+\end{boundarybox}
+
 \begin{table}[htbp]
 \centering
 \caption{Joule 0 两类话题在开发机一侧的使用方式}
@@ -57,9 +134,9 @@
 
 表~\ref{tab:04-01-direction} 中的 \texttt{RobotAction} 名称里有 \texttt{Action}，类型路径中却写着 \texttt{msg}。它是一种消息。发布一次这样的消息，发布者不会因此得到一份说明动臂是否到位的任务结果。第 4.5 节将用动作接口组织目标、反馈和结果。
 
-\subsection{按键名读取动臂角度}
+\subsection{把读数过程写进订阅回调}
 
-第一条 \texttt{RobotState} 消息中，动臂角度排在第二位。若订阅回调一直取 \texttt{values[1]}，键名顺序改变后，程序就可能把斗杆角度显示在动臂一栏。
+如果你把刚才的第二个数写成 \texttt{msg.position[1]}，在这个例子里完全正确。不过，采集程序改了关节排列次序，程序还能读对吗？先看第 2 章样例中的一对消息。
 
 \begin{example}[两条消息中的动臂角度]
 下面摘录同一设备、同一会话的两条模拟消息。若每次都取 \texttt{values[1]}，屏幕上会显示哪两个数？动臂角度实际改变了多少？
@@ -79,103 +156,118 @@ values: [12.7, 38.0]
 取下标 1，会读到 $12.5$ 和 $38.0$。第二条消息中，\texttt{boom.angle\_deg} 位于下标 0，应取 \texttt{values[0]}。两次动臂角度之差为 $12.7^\circ-12.5^\circ=0.2^\circ$。按固定下标算出的 $25.5^\circ$ 来自不同关节。
 \end{solution}
 
-把取值过程单独写成一个函数，先用上面两组数据检验，再由状态监测节点的回调调用。这里用 \texttt{None} 表示本条消息不能提供有效角度。不能用 $0^\circ$ 代替缺失值，因为零度也可能是一次正常读数。
+回到标准消息，把例题中的 \texttt{keys} 换成 \texttt{name}，把 \texttt{values} 换成 \texttt{position}。在第一册根目录打开 \code{examples/chapter04/watch41.py}。先看其中只负责取值的函数。
 
 \begin{samepage}
 \begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
-from math import isfinite
+from math import degrees, isfinite
 
 def read_boom(msg):
-    keys, values = msg.keys, msg.values
-    if len(keys) != len(values) or len(set(keys)) != len(keys):
+    names, positions = msg.name, msg.position
+    if len(names) != len(positions) or len(set(names)) != len(names):
         return None
-    key = 'boom.angle_deg'
-    if key not in keys:
+    if 'boom_joint' not in names:
         return None
-    angle = values[keys.index(key)]
-    return angle if isfinite(angle) else None
+    angle = positions[names.index('boom_joint')]
+    return degrees(angle) if isfinite(angle) else None
 \end{Verbatim}
 \end{samepage}
 
-\subsection{区别消息接收与观测更新}
+第一道检查防止名称与位置对不齐，或同一个名称指向两个位置。标准消息允许位置数组为空，但这时显示程序取不到角度。第二道检查确认这一帧确实含有动臂。最后才查下标、取值、检查数值是否有限，并用 \texttt{degrees} 换算单位。读不到时返回 \texttt{None}，因为 $0^\circ$ 本身也可以是有效读数。
 
-现在回到章首的问题。表~\ref{tab:04-01-time} 中，同一会话内的三条消息都通过了数组检查，设备标定标志为真。接收时刻取自开发机，以收到第一条消息的时刻为零点。时间戳取自 \texttt{source\_monotonic\_ns}。
-
-\begin{table}[htbp]
-\centering
-\caption{角度相同时的三次接收记录（模拟数据）}
-\label{tab:04-01-time}
-\begin{tabular}{crrrl}
-\toprule
-消息序号 & 接收时刻 / ms & 观测时间戳 / ns & 动臂角度 / $(^\circ)$ & 与前一条比较\\
-\midrule
-1 & 0   & $8\,000\,000\,000$ & 12.5 & 建立比较基准\\
-2 & 200 & $8\,000\,000\,000$ & 12.5 & 重复观测\\
-3 & 400 & $8\,400\,000\,000$ & 12.5 & 新观测，读数相同\\
-\bottomrule
-\end{tabular}
-\end{table}
-
-第 2 条重复了第 1 条的观测。第 1 条和第 3 条相隔 $0.4$ 秒，读数相同，无法据此判断动臂在采样间隔内是否动过。若每次接收都刷新计时，到第 3 条抵达时，等待新观测的时长就会少算 $0.2$ 秒。
-
-\subsection{实践：在本机复现重复观测}
-
-在开发机上沿用第 2 章的接口包和通信域，练习话题为 \texttt{/joule0\_lab/state41}。不启动设备桥接程序和指令发布节点。练习中只填写角度数组和观测时间戳，消息没有有效的设备会话，不能用作真机控制依据。
-
-\paragraph{（1）准备两个终端}
-本章在 Ubuntu 24.04 LTS 开发机上使用 ROS 2 Jazzy Jalisco 和 Python 3.12。新开两个 Bash 终端，分别加载环境并核对发行版。通信域 51 仅供本机练习。
+\paragraph{把函数接到话题上}
+程序的 \texttt{main()} 先初始化 \texttt{rclpy}，创建名为 \texttt{watch41} 的节点，再登记回调。下面这两行把消息类型、练习话题、回调函数和接收策略连在一起。
 
 \begin{samepage}
 \begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
-source /opt/ros/jazzy/setup.bash
-echo "$ROS_DISTRO"
-export ROS_DOMAIN_ID=51
-export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
-unset ROS_STATIC_PEERS
+node.create_subscription(JointState, '/joule0_lab/state41',
+                         observe, qos_profile_sensor_data)
 \end{Verbatim}
 \end{samepage}
 
-两个终端都应输出 \texttt{jazzy}。若未安装设备接口包，可直接转到第 4.2.2 节使用标准消息。若已在下列工作空间用 Jazzy 构建接口包，在两端继续执行：
+进入 \texttt{rclpy.spin(node)} 后，每取到一条消息，执行器就可以调用 \texttt{observe}。回调先用 \texttt{read\_boom} 读角度，再把 \texttt{header.stamp} 中的秒和纳秒合成一个整数。练习只使用一个模拟数据源，约定时间戳为正，且每次新采样都严格递增。换数据源或重置模拟时钟后要重新建立基准。
 
 \begin{samepage}
 \begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
-source ~/jlrobot_interfaces_ws/install/local_setup.bash
-ros2 interface show jlrobot_interfaces/msg/RobotState
+if last is None:
+    state = 'first'
+elif ns > last:
+    state = 'new'
+elif ns == last:
+    state = 'repeat'
+else:
+    print('time reversed: check source and restart', flush=True)
+    return
+last = ns
 \end{Verbatim}
 \end{samepage}
 
-若工作空间路径不同，替换第一行的目录。若接口包由其他发行版构建，应先在 Jazzy 环境重新构建，避免混用不同发行版的接口库。
+这里的 \texttt{last} 保留上一次通过检查的时间戳。第一次没有比较对象，先记为 \texttt{first}。时间戳增大时标记为 \texttt{new}，相同时标记为 \texttt{repeat}。若时间戳回退，回调提前返回，保留原来的基准。此时要核对消息来源、时钟和到达次序，不能把迟到的旧样本当成新姿态。
 
-\paragraph{（2）重复发布同一次观测}
-核对接口定义中有下列三个字段后，在终端 A 运行发布命令。选项 \texttt{-r 5} 设定每秒发布 5 次。命令中给定的观测时间戳是一个常数。
+\subsection{实践：角度没变，观测更新了吗}
+
+\paragraph{（1）检查接收频率}
+在终端 A 重新执行第 4.1.1 节第（2）步的命令。在终端 B 运行下列命令，观察几次统计结果后按 Ctrl+C。下面摘录一次本机测量结果。
 
 \begin{samepage}
 \begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
-ros2 topic pub -r 5 --qos-reliability best_effort \
-  /joule0_lab/state41 jlrobot_interfaces/msg/RobotState \
-  "{keys: ['arm.angle_deg', 'boom.angle_deg'],
-    values: [38.0, 12.5], source_monotonic_ns: 8000000000}"
+ros2 topic hz "$T"
+\end{Verbatim}
+\end{samepage}
+\begin{samepage}
+\begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
+average rate: 5.000
+    min: 0.200s max: 0.200s std dev: 0.00010s window: 12
 \end{Verbatim}
 \end{samepage}
 
-\paragraph{（3）核对接收频率和观测时间戳}
-在终端 B 确认只有一个发布者。执行第二条命令，抄下连续三条消息中的动臂角度和时间戳，按 Ctrl+C 结束订阅。再执行第三条命令，观察几次频率统计后按 Ctrl+C。
+这个窗口中的平均接收频率为 $5\,\mathrm{Hz}$，相邻消息的接收间隔约为 $0.2$ 秒。工具统计的是消息到达的间隔。现在换一个程序，同时看每条消息携带的观测时刻。
+
+\paragraph{（2）检查观测时间戳}
+在终端 B 进入第一册根目录 \code{book1-ros2-dev}，执行下面的程序。保持它运行。
 
 \begin{samepage}
 \begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
-ros2 topic info -v /joule0_lab/state41
-ros2 topic echo /joule0_lab/state41 --qos-reliability best_effort
-ros2 topic hz /joule0_lab/state41
+python3 examples/chapter04/watch41.py
+\end{Verbatim}
+\end{samepage}
+\begin{samepage}
+\begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
+first t=8000000000 boom=12.5 deg
+repeat t=8000000000 boom=12.5 deg
 \end{Verbatim}
 \end{samepage}
 
-若接收频率接近 $5\,\mathrm{Hz}$，三条消息的时间戳却完全相同，两项记录并不矛盾。前者统计订阅端收到消息的快慢，后者说明这三条消息都引用了同一次观测。回到终端 A，按 Ctrl+C 停止发布。
+\texttt{first} 表示接收到了第一条有效样本。第二条消息虽晚到约 $0.2$ 秒，观测时间戳仍是 $8\,000\,000\,000$ 纳秒，程序把它标为 \texttt{repeat}。若看不到输出，先确认终端 A 仍在运行，再检查两端的通信域和消息类型。
 
-\paragraph{（4）只改变一个条件}
-将终端 A 命令中的时间戳改为 \texttt{8400000000}，保持角度和发布频率不变，重新发布。在终端 B 再次查看消息，把两轮记录与表~\ref{tab:04-01-time} 对照。这里人为规定两轮数据来自同一模拟会话。真机重新绑定后，应先核实会话标识，再建立新的时间戳基准。练习结束后关闭两端命令。
+\paragraph{（3）交换顺序，更新时刻}
+在终端 A 按 Ctrl+C，保留终端 B 中的订阅者。我们把两对名称和位置一起调换顺序，同时把模拟采样时刻改为第 $8.4$ 秒。两次发布在本练习中代表同一台模拟设备的两次采样。
+
+\begin{samepage}
+\begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
+ros2 topic pub --once --qos-reliability best_effort "$T" "$M" \
+  "{header: {stamp: {sec: 8, nanosec: 400000000}},
+    name: [boom_joint, arm_joint], position: [0.218166, 0.663225]}"
+\end{Verbatim}
+\end{samepage}
+
+终端 B 应增加下面一行。此时动臂排在第一位，角度仍读作 $12.5^\circ$，说明按名称查找经受住了换序检验。时间戳增大，程序把它标为 \texttt{new}。按 Ctrl+C 结束订阅。
+
+\begin{samepage}
+\begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
+new t=8400000000 boom=12.5 deg
+\end{Verbatim}
+\end{samepage}
+
+\begin{example}[哪一段时间可以相减]
+终端 B 上的两次有效观测相隔多久？如果你花了 10 秒才敲完第二条发布命令，答案会改变吗？
+\end{example}
+\begin{solution}\quad
+按消息中的采样时刻计算，间隔是 $(8\,400\,000\,000-8\,000\,000\,000)/10^9=0.4$ 秒。敲命令花的时间会改变本机接收间隔，不改变我们填入的模拟采样间隔。不能用开发机的接收时刻直接减去设备单调时钟的读数来估算传输延迟。
+\end{solution}
 
 \paragraph{本节小结}
-状态监测节点按键名读取角度，按同一会话内的观测时间戳判断数据是否更新。时间戳为零时尚无原始观测，时间戳回退时应核查设备和会话。指令发布节点送出的是目标，判断是否到位还要检查后续有效反馈。
+一条状态消息可以供多个订阅者使用。按关节名找到位置，按接口约定换算单位，再比较同一来源的观测时间戳，才能说清显示的是哪一次读数。即便两次角度相同，也无法断定动臂在采样间隔内始终静止。
 
 \paragraph{思考}
-终端 B 能查到发布者，却一直收不到第一条消息。这与连续收到重复观测有什么区别？如果发布端提供 Best Effort，订阅端请求 Reliable，两端能否匹配？下一节用同一练习话题验证。
+如果终端 B 一条消息也收不到，还能按刚才的办法判断观测是否更新吗？下一节我们保持发布端不动，只改订阅命令中的一个选项。
