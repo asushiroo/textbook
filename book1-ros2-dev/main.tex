@@ -1,0 +1,33 @@
+% !TEX program = xelatex
+% 第一册：《ROS 2 机器人应用开发：基于 Joule 0 的项目制实践》（目录 V4.0）
+\PassOptionsToPackage{obeyspaces,hyphens}{url}
+\documentclass[lang=cn,scheme=chinese,11pt,openany]{../common/latex/elegantbook}
+\input{../common/latex/book-style}
+
+\title{ROS 2 机器人应用开发}
+\subtitle{基于 Joule 0 的项目制实践（第一册）}
+\institute{中国矿业大学人工智能专业 · 具身智能方向套系教材}
+\date{}
+\version{修订版 V4.0}
+\cover{figures/cover.pdf}
+\extrainfo{对应课程：M2408519 ROS 应用开发（项目制）｜2 学分 / 32 课内学时}
+\hypersetup{pdftitle={ROS 2 机器人应用开发：基于 Joule 0 的项目制实践}}
+
+\begin{document}
+\maketitle
+
+\frontmatter
+\chapter*{编写说明}
+\addcontentsline{toc}{chapter}{编写说明}
+本册为《ROS 2、自主作业与物理 AI 系列教材（三册套系）》（目录修订版 V4.0）的第一册，对应中国矿业大学人工智能专业本科人才培养方案中的项目制课程 \code{M2408519}《ROS 应用开发（项目制）》（第 5 学期，2 学分 / 32 课内学时 + 16 课外项目迭代学时）。
+
+本册围绕 Joule 0 桌面级内嵌 ROS 2 挖掘机与现成 MuJoCo 仿真环境，坚持“真机优先、仿真辅助、安全底线先行、项目逐章交付”的工程主线。凡涉及设备操作系统、ROS 2 发行版、真机接口细节、实测尺寸与限位参数处，均以仓库 \code{context/} 核验记录及本套系目录附录 C 为唯一准绳。
+
+\tableofcontents
+
+\mainmatter
+% 弹性编译：自动按序探测并加载 chapters/chapter01/chapter.tex ~ chapter12/chapter.tex
+% 新增章节只需按约定目录放入，无需修改本文件。
+\AutoLoadChapters
+
+\end{document}

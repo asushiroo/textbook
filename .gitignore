@@ -1,4 +1,30 @@
-## Core latex/pdflatex auxiliary files:
+# ==============================================================================
+# CUMT Embodied AI Textbook Series (.gitignore)
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# 1. Local private state & daily git pull logs (per AGENTS.md)
+# ------------------------------------------------------------------------------
+.local/
+
+# ------------------------------------------------------------------------------
+# 2. Reference materials (keep only ref/README.md in Git; PDFs & 3rd-party code stay local)
+# ------------------------------------------------------------------------------
+ref/*
+!ref/README.md
+
+# ------------------------------------------------------------------------------
+# 3. Isolated LaTeX build outputs (books & figures)
+#    Note: book*/figures/cover.pdf and chapters/*/images/*.pdf remain trackable.
+# ------------------------------------------------------------------------------
+book*/build/
+book*/figures/build/
+latex.out/
+svg-inkscape/
+
+# ------------------------------------------------------------------------------
+# 4. LaTeX / BibTeX / Biber / XeLaTeX / latexmk auxiliary & intermediate files
+# ------------------------------------------------------------------------------
 *.aux
 *.lof
 *.log
@@ -11,20 +37,13 @@
 *.cb
 *.cb2
 .*.lb
-
-## Intermediate documents:
 *.dvi
 *.xdv
 *-converted-to.*
-# these rules might exclude image files for figures etc.
-# *.ps
-# *.eps
-# *.pdf
-
-## Generated if empty string is given at "Please type another file name for output:"
 .pdf
+missfont.log
 
-## Bibliography auxiliary files (bibtex/biblatex/biber):
+# Bibliography (bibtex / biblatex / biber)
 *.bbl
 *.bbl-SAVE-ERROR
 *.bcf
@@ -34,7 +53,7 @@
 *-blx.bib
 *.run.xml
 
-## Build tool auxiliary files:
+# Build tools & SyncTeX
 *.fdb_latexmk
 *.synctex
 *.synctex(busy)
@@ -44,292 +63,72 @@
 *.rubbercache
 rubber.cache
 
-## Build tool directories for auxiliary files
-# latexrun
-latex.out/
-
-## Auxiliary and intermediate files from other packages:
-# algorithms
+# Common LaTeX package intermediates
 *.alg
 *.loa
-
-# achemso
-acs-*.bib
-
-# amsthm
 *.thm
-
-# attachfile2
-*.atfi
-
-# beamer
 *.nav
 *.pre
 *.snm
 *.vrb
-
-# changes
 *.soc
 *.loc
-
-# comment
 *.cut
-
-# context
-*.tuc
-*.tui
-*.tuo
-
-# cprotect
-*.cpt
-
-# elsarticle (documentclass of Elsevier journals)
-*.spl
-
-# endnotes
-*.ent
-
-# fixme
-*.lox
-
-# feynmf/feynmp
-*.mf
-*.mp
-*.t[1-9]
-*.t[1-9][0-9]
-*.tfm
-
-#(r)(e)ledmac/(r)(e)ledpar
-*.end
-*.?end
-*.[1-9]
-*.[1-9][0-9]
-*.[1-9][0-9][0-9]
-*.[1-9]R
-*.[1-9][0-9]R
-*.[1-9][0-9][0-9]R
-*.eledsec[1-9]
-*.eledsec[1-9]R
-*.eledsec[1-9][0-9]
-*.eledsec[1-9][0-9]R
-*.eledsec[1-9][0-9][0-9]
-*.eledsec[1-9][0-9][0-9]R
-
-# glossaries
-*.acn
-*.acr
-*.glg
-*.glg-abr
-*.glo
-*.glo-abr
-*.gls
-*.gls-abr
-*.glsdefs
-*.lzo
-*.lzs
-*.slg
-*.slo
-*.sls
-
-# uncomment this for glossaries-extra (will ignore makeindex's style files!)
-# *.ist
-
-# gnuplot
-*.gnuplot
-*.table
-
-# gnuplottex
-*-gnuplottex-*
-
-# gregoriotex
-*.gaux
-*.glog
-*.gtex
-
-# htlatex
-*.4ct
-*.4tc
-*.idv
-*.lg
-*.trc
-*.xref
-
-# hypdoc
-*.hd
-
-# hyperref
-*.brf
-
-# knitr
-*-concordance.tex
-# TODO Uncomment the next line if you use knitr and want to ignore its generated tikz files
-# *.tikz
-*-tikzDictionary
-
-# latexindent will create succesive backup files by default
-#*.bak*
-
-# listings
-*.lol
-
-# luatexja-ruby
-*.ltjruby
-
-# makeidx
 *.idx
 *.ilg
 *.ind
-
-# minitoc
-*.maf
-*.mlf
-*.mlt
-*.mtc[0-9]*
-*.slf[0-9]*
-*.slt[0-9]*
-*.stc[0-9]*
-
-# minted
+*.lol
+*.loe
+*.tdo
+*.glo
+*.gls
+*.glg
+*.glsdefs
+*.acn
+*.acr
+*.ist
+*.listing
+*.dpth
+*.md5
+*.auxlock
+*.bak
+*.bak[0-9]*
+*.sav
 _minted*
 *.data.minted
 *.errlog.minted
 *.pyg
-
-# morewrites
-*.mw
-
-# newpax
-*.newpax
-
-# nomencl
-*.nlg
-*.nlo
-*.nls
-
-# pax
-*.pax
-
-# pdfpcnotes
-*.pdfpc
-
-# sagetex
-*.sagetex.sage
-*.sagetex.py
-*.sagetex.scmd
-
-# scrwfile
-*.wrt
-
-# spelling
-*.spell.bad
-*.spell.txt
-
-# svg
-svg-inkscape/
-
-# sympy
-*.sout
-*.sympy
-sympy-plots-for-*.tex/
-
-# pdfcomment
-*.upa
-*.upb
-
-# pythontex
-*.pytxcode
-pythontex-files-*/
-
-# tcolorbox
-*.listing
-
-# thmtools
-*.loe
-
-# thumbs
-*.tmb
-
-# TikZ & PGF
-*.dpth
-*.md5
-*.auxlock
-
-# titletoc
-*.ptc
-
-# todonotes
-*.tdo
-
-# vhistory
-*.hst
-*.ver
-
-# easy-todo
-*.lod
-
-# xcolor
-*.xcp
-
-# xmpincl
-*.xmpi
-
-# xindy
-*.xdy
-
-# xypic precompiled matrices and outlines
-*.xyc
-*.xyd
-
-# endfloat
-*.ttt
-*.fff
-
-# Latexian
-TSWLatexianTemp*
-
-## Editors:
-# WinEdt
-*.bak
-*.sav
-
-# latexindent.pl
-*.bak[0-9]*
-
-# Texpad
 .texpadtmp
 
-# LyX
-*.lyx~
+# ------------------------------------------------------------------------------
+# 5. Python & ROS 2 (colcon) workspace build artifacts
+# ------------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
 
-# Kile
-*.backup
+**/ros2_ws/build/
+**/ros2_ws/install/
+**/ros2_ws/log/
 
-# gummi
-.*.swp
+# ------------------------------------------------------------------------------
+# 6. OS & Editor / IDE files
+# ------------------------------------------------------------------------------
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+Thumbs.db
+Desktop.ini
 
-# KBibTeX
-*~[0-9]*
-
-# TeXnicCenter
-*.tps
-
-# auto folder when using emacs and auctex
-auto/*
-*.el
-
-# expex forward references with \gathertags
-*-tags.tex
-
-# standalone packages
-*.sta
-
-# Makeindex log files
-*.lpz
-
-# xwatermark package
-*.xwm
-
-# REVTeX puts footnotes in the bibliography by default, unless the nofootinbib
-# option is specified. Footnotes are the stored in a file with suffix Notes.bib.
-# Uncomment the next line to have this generated file ignored.
-#*Notes.bib
+.vscode/
+.idea/
+*.swp
+*.swo
+*~

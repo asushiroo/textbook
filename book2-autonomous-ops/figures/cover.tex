@@ -1,0 +1,31 @@
+\documentclass[tikz,border=0pt]{standalone}
+\usetikzlibrary{arrows.meta}
+\definecolor{navy}{HTML}{12374E}
+\definecolor{grid}{HTML}{25506A}
+\definecolor{mint}{HTML}{52DEC1}
+\definecolor{sand}{HTML}{FFCE88}
+\begin{document}
+\begin{tikzpicture}[x=1.08cm,y=1.08cm]
+  \clip (0,0) rectangle (20,11);
+  \fill[navy] (0,0) rectangle (20,11);
+  \draw[grid,step=.5] (0,0) grid (20,11);
+  \draw[grid!80!white,line width=.5pt] (1.3,1.05) rectangle (18.7,9.95);
+  \draw[mint!50!navy,dashed,thick] (2.3,3.4)--(4.6,3.4)--(5.5,5.5)--(7.9,5.5)
+   --(8.5,7.2)--(11.5,7.2)--(12.5,8.6)--(16.3,8.6)--(17.4,7.35);
+  \foreach \x/\y in {2.3/3.4,4.6/3.4,5.5/5.5,7.9/5.5,8.5/7.2,11.5/7.2,12.5/8.6,16.3/8.6,17.4/7.35}
+    \fill[mint!70!navy] (\x,\y) circle (.105);
+  \draw[mint,line width=1.4pt,rounded corners=11pt] (3.3,2.1) rectangle (10.15,3.5);
+  \foreach \x in {4.05,5.25,6.45,7.65,8.85,9.45}
+    \draw[mint!75!navy,line width=.75pt] (\x,2.8) circle (.34);
+  \draw[mint,line width=1.4pt,rounded corners=3pt] (5,3.5) rectangle (8.7,4.35);
+  \draw[mint,line width=1.4pt] (6.95,4.35)--(6.95,5.5)--(8.35,5.5)--(8.35,4.35);
+  \draw[sand,line width=2.8pt,line cap=round,line join=round]
+    (8.15,5.1)--(11.75,8.1)--(15.35,6.7)--(16.85,4.9);
+  \foreach \x/\y in {8.15/5.1,11.75/8.1,15.35/6.7,16.85/4.9}
+    \draw[fill=navy,draw=sand,line width=1.4pt] (\x,\y) circle (.17);
+  \draw[sand,line width=1.5pt] (16.85,4.9)--(17.4,4.1)--(18,4.55);
+  \draw[mint!70!navy,-Stealth] (12.5,2.2)--(16.7,2.2);
+  \draw[mint!70!navy,-Stealth] (12.5,2.2)--(12.5,4.4);
+  \fill[mint] (12.5,2.2) circle (.07);
+\end{tikzpicture}
+\end{document}

@@ -1,0 +1,43 @@
+% !TEX program = xelatex
+% Unified Single-Chapter / Single-Section Review Wrapper
+% Invoked from a book root directory (e.g. book1-ros2-dev/) via scripts/build.py:
+%   Chapter review:
+%     \def\ReviewMode{chapter}\def\ReviewBookLabel{第一册}\def\ReviewChapter{05}\input{../common/latex/review-wrapper.tex}
+%   Section review:
+%     \def\ReviewMode{section}\def\ReviewBookLabel{第一册}\def\ReviewChapter{05}\def\ReviewSection{02}\input{../common/latex/review-wrapper.tex}
+\PassOptionsToPackage{obeyspaces,hyphens}{url}
+\documentclass[lang=cn,scheme=chinese,11pt,openany]{../common/latex/elegantbook}
+\input{../common/latex/book-style}
+
+\ifdefined\ReviewMode\else\def\ReviewMode{chapter}\fi
+\ifdefined\ReviewBookLabel\else\def\ReviewBookLabel{教材审阅稿}\fi
+\ifdefined\ReviewChapter\else\def\ReviewChapter{01}\fi
+\ifdefined\ReviewSection\else\def\ReviewSection{01}\fi
+
+\hypersetup{pdftitle={\ReviewBookLabel 审阅稿}}
+
+\begin{document}
+\ifdefstring{\ReviewMode}{section}{%
+  % Single-section review mode: set exact chapter & section numbers without emitting a blank chapter title page
+  \setcounter{chapter}{\numexpr\ReviewChapter\relax}%
+  \setcounter{section}{\numexpr\ReviewSection-1\relax}%
+  \begin{tcolorbox}[
+    enhanced,
+    colback=structurecolor!5,
+    colframe=structurecolor,
+    boxrule=0.6pt,
+    arc=2pt,
+    left=10pt, right=10pt, top=6pt, bottom=6pt,
+    after skip=10pt
+  ]
+    \small\textcolor{structurecolor}{\textbf{单节审阅稿}}\quad
+    \ReviewBookLabel\quad $\cdot$\quad 第 \number\numexpr\ReviewChapter\relax{} 章第 \number\numexpr\ReviewSection\relax{} 节\\[2pt]
+    {\footnotesize\textcolor{gray}{源码：\code{chapters/chapter\ReviewChapter/section\ReviewSection/section.tex}}}
+  \end{tcolorbox}
+  \input{chapters/chapter\ReviewChapter/section\ReviewSection/section.tex}%
+}{%
+  % Single-chapter review mode: auto-calibrates chapter number and loads all sections + outro
+  \setcounter{chapter}{\numexpr\ReviewChapter-1\relax}%
+  \input{chapters/chapter\ReviewChapter/chapter.tex}%
+}
+\end{document}
