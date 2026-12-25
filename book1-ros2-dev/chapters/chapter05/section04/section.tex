@@ -82,9 +82,6 @@ position: [0.0, 0.18, -0.32, 0.06]
 
 话题 QoS 也需要在联调时核对。发布端与订阅端的可靠性、历史深度不匹配时，\code{ros2 topic list} 仍能看到话题，订阅端却可能收不到数据。\code{ros2 topic info /joint_states -v} 会列出两端配置，便于判断问题是否出在通信层。节点和话题都在、模型却不动的情况，有时就来自这里。
 
-\begin{example}[关节名称不一致]
-URDF 中的关节名为 \code{boom}，而某个状态源发布的分量名为 \code{boom_joint}。机器人状态发布器不会把 \code{boom_joint} 的位置赋给 \code{boom}，\code{boom_link} 的变换会停在初始状态。用 \code{ros2 topic echo /joint_states --once} 查看 \code{name} 列表，再与 URDF 中的关节名对照，就能发现拼写或命名规则不一致。修复应发生在状态源或 URDF 上；修改 Fixed Frame 或 RViz2 显示项不能解决名称映射问题。
-\end{example}
 
 \begin{safetybox}[模型调试工具不是安全装置]
 关节状态发布器只用于模型检查，不能代替驱动、安全节点或安全判断。接入真机前，请确认设备处于允许状态，并停止模型预览发布。
@@ -142,9 +139,6 @@ ros2 run tf2_ros tf2_echo base_link boom_link
 
 打开关节状态 GUI 并缓慢拖动某一个关节时，机器人状态发布器应当收到新的状态，RViz2 中的对应连杆也应随之改变。若模型已经在 RViz2 中出现但不动，先用 \code{ros2 topic echo /joint_states --once} 确认消息是否真的在更新，再检查 RViz2 的显示设置；若 TF 树中缺少某个连杆，则回到模型和关节名称的对应关系上排查。
 
-\begin{example}[观察一根关节的联动]
-启动模型预览后，在 GUI 中缓慢改变一个关节的角度，同时另开一个终端观察该关节对应的父子连杆变换。以示例帧名 \code{base_link} 和 \code{boom_link} 为例，可以运行 \code{ros2 run tf2_ros tf2_echo base_link boom_link}。当 GUI 中关节角度变化时，终端里的平移和旋转应当发生变化；若数值不变，说明 TF 更新或消息订阅链路上仍有问题。
-\end{example}
 
 \subsection{从模型预览切到真机}
 
