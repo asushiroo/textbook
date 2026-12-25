@@ -34,7 +34,7 @@
   不一定。方向相反通常与驱动输出符号或 URDF 关节轴方向有关，整体偏移则优先检查单位、零点以及 \code{joint} 的 \code{origin}。在允许范围内选择单个关节做低速核对，比较 \code{/joint_states} 中的 \code{position}、\code{tf2_echo} 结果和 RViz2 画面。换算和零点处理应放在驱动或适配层，URDF 中保留模型自身的关节零点，两处不要重复加偏置。
 \end{enumerate}
 
-\begin{chapterproblems}[\xchaptertitle 习题]
+\begin{chapterproblems}
   \item \textbf{【5.1】} 设 $q_{\mathrm{turret}}=90^\circ$，$q_{\mathrm{boom}}=-30^\circ$，忽略平移与零位偏置。取动臂坐标系中的点 $(0.60,0,0)^{\top}\,\mathrm m$，求它在底盘坐标系中的位置。
   \item \textbf{【5.1】} 转台绕 $+z$ 转过 $60^\circ$。按 ROS 2 的字段顺序 \texttt{(x,y,z,w)} 写出对应的四元数；并写出它绕 $+z$ 的旋转矩阵。
   \item \textbf{【5.1】} K5901 的语义角公式为 $q_{\mathrm{arm}}=\operatorname{pitch}(\text{动臂}\to\text{斗杆})+90^\circ$。某同学又在这个结果上统一加了 $10.50^\circ$，声称是为了“切换到 v1 坐标”。请指出至少两处错误。

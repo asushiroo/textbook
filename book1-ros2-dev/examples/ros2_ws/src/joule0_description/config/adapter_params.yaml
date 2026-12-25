@@ -1,0 +1,11 @@
+joule0_state_adapter:
+  ros__parameters:
+    # Placeholder topic; confirm actual topic & unit per Appendix C manual
+    raw_state_topic: "/joule0/raw_joint_states"
+    output_topic: "/joint_states"
+    input_unit: "deg"
+    stale_timeout_sec: 0.5
+    joint_names: ["turret_joint", "boom_joint", "arm_joint", "bucket_joint"]
+    # Positive boom elevation on real hardware often maps to -y pitch in REP-103
+    axis_signs: [1.0, -1.0, 1.0, 1.0]
+    zero_offsets_rad: [0.0, 0.0, 0.0, 0.0]

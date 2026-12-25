@@ -1,0 +1,355 @@
+% =========================================================================
+\section{Python Launch 系统编排与 YAML 参数分层管理}
+\label{sec:06-01}
+
+回想第 5 章做模型同步时，我们需要分别打开两三个终端依次敲命令。如果算上接下来要加入的指令仲裁、安全门、链路诊断、心跳发送以及模拟测试源，整个系统一下子就涨到了六七个节点。每次联调都靠手敲命令，不仅麻烦，还极容易漏掉一两个参数——更要命的是，过两周回头复现实验，你自己都未必记得当时传了什么阈值。
+
+ROS~2 给出的标准解法是把整套启动流程写进 \keypoint{Launch 文件}，再把易变的参数抽出来交给分层 YAML 文件管理。先别急着逐行啃源码，我们先把本章配套功能包 \code{joule0_bringup} 的总装图看清楚（图~\ref{fig:06-01-arch}）：左侧三路速度指令先汇总到仲裁节点 \code{cmd_arbiter}，决出唯一合法控制权后再交给安全门 \code{safety_gate}；安全门一边盯着操作台心跳 \code{heartbeat_pub} 和急停信号，一边把限幅后的安全速度发往底层，同时和链路诊断节点 \code{link_diagnostics} 一起把健康报告汇总到 \code{diagnostics} 总线。接下来五节，我们会像拼积木一样把这张图里的每一块都拆明白、跑通透。
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[node distance=5mm and 6mm, >=Stealth, scale=0.90, transform shape]
+  % Left: command sources
+  \node[warnbox, text width=25mm] (ovr) {紧急接管源\\[-1pt]\texttt{cmd/override}\\[-1pt]{\scriptsize 优先级 100}};
+  \node[block, text width=25mm, below=4.5mm of ovr] (tel) {人工遥操作源\\[-1pt]\texttt{cmd/teleop}\\[-1pt]{\scriptsize 优先级 60}};
+  \node[block, text width=25mm, below=4.5mm of tel] (aut) {自主算法源\\[-1pt]\texttt{cmd/auto}\\[-1pt]{\scriptsize 优先级 20}};
+
+  % Middle-left: arbiter
+  \node[block, text width=25mm, right=7mm of tel, minimum height=19mm, fill=structurecolor!10] (arb) {\textbf{指令仲裁节点}\\[1pt]\texttt{cmd\_arbiter}\\[1pt]{\scriptsize 抢占 + 防抖保持}};
+
+  % Middle-right: safety gate
+  \node[block, text width=31mm, right=26mm of arb, minimum height=19mm, draw=safetyred, fill=safetyred!6, line width=0.9pt] (gate) {\textbf{通信安全门}\\[1pt]\texttt{safety\_gate}\\[1pt]{\scriptsize 心跳 + 急停锁存}\\[-1pt]{\scriptsize 速度限幅 + 零速停机}};
+
+  % Right: actuator & diagnostics
+  \node[topicbox, text width=33mm, right=8mm of gate, yshift=6.5mm] (hw) {安全执行输出\\[-1pt]\texttt{cmd/safe\_joint\_vel}\\[-1pt]{\scriptsize 重映射至真机/仿真}};
+  \node[topicbox, text width=33mm, below=5.5mm of hw] (diag) {结构化诊断总线\\[-1pt]\texttt{diagnostics}\\[-1pt]{\scriptsize OK/WARN/ERROR/STALE}};
+
+  % Bottom & top auxiliaries
+  \node[block, text width=25mm, below=11mm of arb] (hb) {操作台心跳\\[-1pt]\texttt{heartbeat\_pub}\\[-1pt]{\scriptsize 10 Hz / 故障注入}};
+  \node[block, text width=31mm, below=11mm of gate] (ld) {链路质量诊断\\[-1pt]\texttt{link\_diagnostics}\\[-1pt]{\scriptsize 频率/抖动/延迟/丢包}};
+  \node[warnbox, text width=31mm, above=7.5mm of gate] (estop) {软件急停与复位\\[-1pt]\texttt{safety/estop}\\[-1pt]\texttt{safety/reset\_estop}};
+
+  % Arrows
+  \draw[ctrlflow] (ovr.east) -- ++(3.5mm,0) |- ([yshift=4mm]arb.west);
+  \draw[ctrlflow] (tel.east) -- (arb.west);
+  \draw[ctrlflow] (aut.east) -- ++(3.5mm,0) |- ([yshift=-4mm]arb.west);
+
+  \draw[ctrlflow] (arb.east) -- node[above, font=\scriptsize]{\texttt{cmd/arbitrated}} (gate.west);
+  \draw[ctrlflow] ([yshift=4mm]gate.east) -- ++(3mm,0) |- (hw.west);
+  \draw[flow] ([yshift=-4mm]gate.east) -- ++(3mm,0) |- ([yshift=2mm]diag.west);
+
+  \draw[flow] (hb.east) -- node[above, font=\scriptsize]{\texttt{safety/heartbeat}} (ld.west);
+  \draw[flow] (hb.north east) -- ([xshift=-5mm]gate.south);
+  \draw[flow] (ld.east) -| ([xshift=-3mm]diag.south);
+  \draw[ctrlflow, draw=safetyred] (estop.south) -- (gate.north);
+
+  % Namespace frame
+  \node[draw=structurecolor!55, dashed, rounded corners=4pt, inner sep=6pt,
+        fit=(ovr)(aut)(estop)(hb)(ld)(hw)(diag),
+        label={[anchor=south west, font=\footnotesize\bfseries, text=structurecolor]north west:命名空间隔离容器（\texttt{PushRosNamespace}，如 \texttt{/joule0} 或 \texttt{/group\_a}）}] {};
+\end{tikzpicture}
+\caption{第 6 章 \texttt{joule0\_bringup} 系统编排、链路诊断与通信安全架构全景图}
+\label{fig:06-01-arch}
+\end{figure}
+
+在动手之前，先把本章涉及的接口假设与三册分工边界交代清楚。
+
+\begin{boundarybox}[真机接口与运行边界说明：第 6 章通信安全基准]
+本章聚焦 \keypoint{ROS~2 通信与节点级保护}（Launch 参数防错、命名空间隔离、链路诊断、多源仲裁、心跳看门狗与软件急停锁存）；至于底层控制器的软硬限位、硬件看门狗以及上层自主策略的安全护栏，将在本套系后续分册中继续展开。
+
+本章配套工程 \code{joule0_bringup} 以 \textbf{Ubuntu 24.04 LTS + ROS~2 Jazzy Jalisco + Python 3.12} 为教学基准环境，默认使用标准 \code{sensor_msgs/msg/JointState} 承载 4 关节速度指令（关节名沿用第 5 章的 \code{turret_joint}、\code{boom_joint}、\code{arm_joint}、\code{bucket_joint}），并通过话题重映射对接真机执行器。不同批次设备的系统版本、原生控制话题名、消息类型、控制频率与各关节安全速度上限可能存在差异，接入 Joule~0 真机前请务必对照设备实机接口手册并用第 2 章的探测命令逐项核验；\textbf{任何软件安全门都不得替代或绕过设备原生硬件急停。}
+\end{boundarybox}
+
+\subsection{动手先行：一键拉起与配置档切换体验}
+
+我们不先背 Launch 语法，直接把配套功能包编译出来跑一遍，眼见为实。打开终端 A，构建并加载工作空间后，用一条命令按实验台低速配置档（\code{lab_bench}）拉起整套安全栈：
+
+\begin{BookPanel}{终端 A\quad 构建功能包并以实验台配置档一键启动}{Bash}
+\begin{lstlisting}[style=bookCommand]
+cd ~/book1-ros2-dev/examples/ros2_ws
+colcon build --packages-select joule0_description joule0_bringup --symlink-install
+source install/local_setup.bash
+ros2 launch joule0_bringup joule0_system.launch.py profile:=lab_bench
+\end{lstlisting}
+\end{BookPanel}
+
+\begin{BookPanel}{运行结果\quad 一键编排启动日志摘录}{Console}
+\begin{lstlisting}[style=bookOutput]
+[INFO] [launch.user]: Launching Joule 0 safety stack: ns=/joule0, profile=lab_bench, hw_cmd_topic=cmd/safe_joint_vel
+[INFO] [1766644201.112] [joule0.cmd_arbiter]: Command arbiter ready: sources=[('override', 100), ('teleop', 60), ('auto', 20)], hold=0.40 s -> cmd/arbitrated
+[INFO] [1766644201.128] [joule0.safety_gate]: Safety gate active: hb_timeout=0.60 s, max_vel=[0.35, 0.3, 0.35, 0.4] rad/s. Call safety/reset_estop to arm.
+[INFO] [1766644201.140] [joule0.link_diagnostics]: Monitoring link quality on topic: safety/heartbeat
+[INFO] [1766644201.155] [joule0.heartbeat_pub]: Heartbeat publisher active on safety/heartbeat at 10.0 Hz (sender=operator_workstation).
+\end{lstlisting}
+\end{BookPanel}
+
+先盯住上面日志里的三处关键信息：第一行确认了当前命名空间为 \code{/joule0}、配置档为 \code{lab_bench}；第二行说明 \code{cmd_arbiter} 已经读到了 \code{hold=0.40 s}；第三行说明 \code{safety_gate} 加载的心跳超时是 \code{0.60 s}，四关节速度上限收紧到了 \code{[0.35, 0.3, 0.35, 0.4] rad/s}。接下来再开一个终端 B，用命令行主动把运行中的参数读出来核对一遍：
+
+\begin{BookPanel}{终端 B\quad 核验实验台配置档下的生效参数}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 param get /joule0/safety_gate heartbeat_timeout_sec
+ros2 param get /joule0/safety_gate max_joint_vel_rad_s
+ros2 param get /joule0/safety_gate require_explicit_reset
+\end{lstlisting}
+\end{BookPanel}
+
+\begin{BookPanel}{运行结果\quad \texttt{lab\_bench} 生效参数读数}{Output}
+\begin{lstlisting}[style=bookOutput]
+Double value is: 0.6
+Double values are: [0.35, 0.3, 0.35, 0.4]
+Boolean value is: True
+\end{lstlisting}
+\end{BookPanel}
+
+现在回到终端 A 按 \code{Ctrl+C} 停掉系统，把启动参数换成 \code{profile:=real_machine} 重新运行，再到终端 B 敲一遍同样的查询命令，你会发现 \code{heartbeat_timeout_sec} 自动收紧成了 \code{0.35}，\code{max_joint_vel_rad_s} 变成了 \code{[0.45, 0.35, 0.4, 0.45]}，而刚才并没有在真机配置里重复写一遍的 \code{require_explicit_reset} 依然稳稳保持着 \code{True}。同一份 Python 节点代码，一行源码没改，只是换了一个启动参数，整套系统的行为就完成了安全切换——这就是 Python Launch 加上分层 YAML 的威力。
+
+\subsection{Python Launch 核心机制与四要素}
+
+ROS~2 同时支持 Python、XML 和 YAML 三种 Launch 写法。XML 和 YAML 写简单节点清单很轻快，但一旦需要条件判断、动态拼路径或者嵌套复用别的包里的 Launch 文件，\keypoint{Python Launch} 就显得顺手得多。写 Python Launch 文件时，本质上只需要搞清楚下面四个核心对象：
+
+\begin{definition}{ROS~2 Python Launch 四要素}{06-01-launch-elements}
+标准 Python Launch 文件通过导出 \code{generate_launch_description()} 函数返回一个 \code{LaunchDescription} 对象，内部由四类要素组装而成：
+\begin{enumerate}
+  \item \textbf{动作（Action）：}描述系统要做的具体操作，常用的有 \code{Node}（启动节点）、\code{DeclareLaunchArgument}（声明命令行参数）、\code{GroupAction}（把一组动作打包）、\code{PushRosNamespace}（压入命名空间）、\code{IncludeLaunchDescription}（嵌套调用其他 Launch 文件）、\code{SetEnvironmentVariable}（设置环境变量）和 \code{LogInfo}（打印启动摘要）。
+  \item \textbf{替换符（Substitution）：}相当于“运行时才填入真值的占位符”。典型代表有 \code{LaunchConfiguration}、\code{FindPackageShare}、\code{PathJoinSubstitution} 与 \code{TextSubstitution}。
+  \item \textbf{条件（Condition）：}根据替换符在运行时的实际取值决定动作是否执行，常用 \code{IfCondition(...)} 和 \code{UnlessCondition(...)}。
+  \item \textbf{参数列表（Parameters）：}传给 \code{Node(parameters=[...])} 的有序列表，可以混排 YAML 文件路径和 Python 字典，\textbf{列表里排在后面的同名参数会自动覆盖前面}。
+\end{enumerate}
+\end{definition}
+
+\begin{note}
+刚写 Python Launch 时，几乎人人都会踩同一个坑：直接写 \code{if LaunchConfiguration('use_rviz') == 'true':} 来决定要不要启动 RViz2。千万别这么写！\code{generate_launch_description()} 在解析阶段执行时，命令行参数还没有真正绑定，\code{LaunchConfiguration} 只是一个占位对象，拿它跟字符串比较的结果永远是 \code{False}。正确的做法是把它交给 \code{condition=IfCondition(use_rviz)}，让 Launch 引擎在运行时求值判断。
+\end{note}
+
+\subsection{四层 YAML 参数分层覆盖架构}
+
+很多初学者在面临“实验台低速调试”和“真机联调”两套需求时，第一反应是把整个 YAML 复制一份改几个数。可一旦后续需要加一个关节或者改一个话题名，你就得去两三个文件里逐个同步，漏改一处就会埋下隐患。更稳妥的工程习惯是采用\keypoint{分层配置（Layered Configuration）}：公共契约只写一份，安全底线单独归档，场景文件里只写“这一场景独有的差异项”。图~\ref{fig:06-01-yaml-layers} 与表~\ref{tab:06-01-yaml-layers} 梳理了 \code{joule0_bringup} 的四层覆盖顺序。
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[node distance=3.5mm, >=Stealth]
+  \node[block, text width=112mm, fill=structurecolor!5] (l1) {\textbf{第 1 层 · 公共基础层} \texttt{config/common\_base.yaml}\quad {\footnotesize 统一关节名称、相对话题契约、默认采样与诊断频率}};
+  \node[block, text width=112mm, below=of l1, draw=safetyred, fill=safetyred!5] (l2) {\textbf{第 2 层 · 安全基线层} \texttt{config/safety\_limits.yaml}\quad {\footnotesize 心跳/指令超时、保守关节速度上限、强制锁存复位开关}};
+  \node[block, text width=112mm, below=of l2, draw=main, fill=main!7] (l3) {\textbf{第 3 层 · 场景特化层} \texttt{config/<profile>.yaml}\quad {\footnotesize \texttt{lab\_bench.yaml}（低速教学调试）或 \texttt{real\_machine.yaml}（真机严苛收紧）}};
+  \node[block, text width=112mm, below=of l3, draw=second, fill=second!8] (l4) {\textbf{第 4 层 · 启动内联覆写} \texttt{\{'use\_sim\_time': use\_sim\_time\}}\quad {\footnotesize 命令行临时覆写，最高优先级（预留给第 7 章仿真时钟）}};
+
+  \draw[flow] ([xshift=-42mm]l1.south) -- ([xshift=-42mm]l2.north);
+  \draw[flow] ([xshift=-42mm]l2.south) -- ([xshift=-42mm]l3.north);
+  \draw[flow] ([xshift=-42mm]l3.south) -- ([xshift=-42mm]l4.north);
+  \draw[ctrlflow, line width=1.1pt] ([xshift=4.5mm]l1.north east) -- ([xshift=4.5mm]l4.south east)
+        node[midway, right=2mm, align=center, font=\footnotesize\bfseries, text=second]{覆盖\\优先级\\递增};
+\end{tikzpicture}
+\caption{\texttt{joule0\_bringup} 四层参数加载与同名键覆盖顺序（由上至下优先级递增）}
+\label{fig:06-01-yaml-layers}
+\end{figure}
+
+\begin{table}[htbp]
+\centering
+\caption{Joule~0 系统四层参数配置职责与典型差异对照}
+\label{tab:06-01-yaml-layers}
+\small
+\begin{tabularx}{\linewidth}{L{0.17\linewidth}L{0.24\linewidth}L{0.27\linewidth}Y}
+\toprule
+层级 & 来源文件 / 方式 & 典型参数示例 & 设计原则 \\
+\midrule
+Layer 1 基础层 & \code{common_base.yaml} & \code{joint_names}、\code{source_topics}、\code{output_rate_hz} & 存放全系统共享契约，一次定义处处一致 \\
+Layer 2 安全层 & \code{safety_limits.yaml} & \code{heartbeat_timeout_sec}、\code{max_joint_vel_rad_s} & 独立成卷，方便教师与安全员专项评审 \\
+Layer 3 场景层 & \code{lab_bench.yaml} / \code{real_machine.yaml} & 实验台限速 0.35~rad/s；真机超时收紧至 0.35~s & 仅写差异项，绝不全量复制基础层 \\
+Layer 4 内联层 & Launch 命令行字典 & \code{use_sim_time:=true} & 服务运行期临时切换，不污染版本库配置 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+打开 \code{joule0_bringup/config/} 里的配置文件，我们先看看 Layer~1 的公共基础层怎么写：
+
+\begin{BookPanel}{YAML\quad 公共基础配置核心片段}{config/common\_base.yaml}
+\begin{lstlisting}[style=bookSource,language=YAML]
+/**:
+  ros__parameters:
+    joint_names: ["turret_joint", "boom_joint", "arm_joint", "bucket_joint"]
+
+/**/cmd_arbiter:
+  ros__parameters:
+    source_names: ["override", "teleop", "auto"]
+    source_topics: ["cmd/override", "cmd/teleop", "cmd/auto"]
+    source_priorities: [100, 60, 20]
+    source_timeouts_sec: [0.30, 0.40, 0.50]
+    release_hold_sec: 0.25
+    output_topic: "cmd/arbitrated"
+    active_source_topic: "arbiter/active_source"
+    publish_rate_hz: 20.0
+
+/**/safety_gate:
+  ros__parameters:
+    input_cmd_topic: "cmd/arbitrated"
+    output_cmd_topic: "cmd/safe_joint_vel"
+    heartbeat_topic: "safety/heartbeat"
+    estop_topic: "safety/estop"
+    status_topic: "safety/status"
+    output_rate_hz: 20.0
+    zero_cmd_epsilon: 0.01
+\end{lstlisting}
+\end{BookPanel}
+
+看这段 YAML 时，最值得留意的是第 1 行的 \code{/**:} 和第 5、16 行的 \code{/**/cmd_arbiter:}、\code{/**/safety_gate:}。ROS~2 加载 YAML 时，是用最外层键名去匹配节点的\keypoint{完全限定名（FQN）}的。当我们把 \code{safety_gate} 放进命名空间 \code{/joule0} 或 \code{/group_a} 里，它的 FQN 就变成了 \code{/joule0/safety_gate}。如果根键偷懒写成 \code{safety_gate:}，它就只认根命名空间下的 \code{/safety_gate}，进了子命名空间以后，整段参数会\textbf{静默跳过且终端连一行警告都不打}，节点悄悄退回代码里的默认值！加上双星号通配符 \code{/**/} 以后，不管外面套了几层命名空间都能稳稳命中；而 \code{/**:} 则把 \code{joint_names} 这条公共契约一口气分发给加载该文件的所有节点。另外留意一个小细节：YAML 里冒号后面\textbf{必须跟一个空格}，缩进也只能用空格不能混用 Tab。
+
+再对照看 Layer~2 安全基线层与 Layer~3 场景层的分工：
+
+\begin{BookPanel}{YAML\quad 安全基线层与场景差异层对照}{safety\_limits.yaml \& real\_machine.yaml}
+\begin{lstlisting}[style=bookSource,language=YAML]
+# --- Layer 2: config/safety_limits.yaml ---
+/**/safety_gate:
+  ros__parameters:
+    heartbeat_timeout_sec: 0.50
+    cmd_timeout_sec: 0.40
+    # Conservative velocity caps (rad/s); URDF limits are [1.5, 1.2, 1.4, 1.6]
+    max_joint_vel_rad_s: [0.60, 0.45, 0.50, 0.60]
+    require_explicit_reset: true
+    reset_requires_zero_cmd: true
+
+# --- Layer 3b: config/real_machine.yaml (仅覆写差异项) ---
+/**/safety_gate:
+  ros__parameters:
+    heartbeat_timeout_sec: 0.35
+    cmd_timeout_sec: 0.30
+    max_joint_vel_rad_s: [0.45, 0.35, 0.40, 0.45]
+    require_explicit_reset: true
+    reset_requires_zero_cmd: true
+\end{lstlisting}
+\end{BookPanel}
+
+把两段放在一起就能看明白分层的好处：\code{safety_limits.yaml} 规定了全系统的保守安全基线，例如默认速度上限远低于第 5 章 URDF 里的机械极限 \code{[1.5, 1.2, 1.4, 1.6] rad/s}，并强制打开显式复位开关；到了 \code{real_machine.yaml} 里，我们不需要重抄话题名和关节列表，只需把心跳超时从 0.50~s 收紧到 0.35~s、指令超时收紧到 0.30~s、再压低一层速度包络即可。实验台用的 \code{lab_bench.yaml} 同理，只覆写了 \code{release_hold_sec: 0.40}、\code{heartbeat_timeout_sec: 0.60} 和更慢的调试速度 \code{[0.35, 0.30, 0.35, 0.40]}，让课堂观察更从容。
+
+\subsection{主控 Launch 源码分块拆解}
+
+配置文件就绪后，我们来看把它们和 6 个节点粘合在一起的主编排脚本 \code{launch/joule0_system.launch.py}：
+
+\begin{BookPanel}{Python\quad Joule~0 一键系统编排主控脚本}{launch/joule0\_system.launch.py}
+\begin{lstlisting}[style=bookSource]
+from launch import LaunchDescription
+from launch.actions import (
+    DeclareLaunchArgument, GroupAction, IncludeLaunchDescription,
+    LogInfo, SetEnvironmentVariable,
+)
+from launch.conditions import IfCondition
+from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import (
+    LaunchConfiguration, PathJoinSubstitution, TextSubstitution,
+)
+from launch_ros.actions import Node, PushRosNamespace
+from launch_ros.substitutions import FindPackageShare
+
+
+def generate_launch_description() -> LaunchDescription:
+    bringup_share = FindPackageShare('joule0_bringup')
+    desc_share = FindPackageShare('joule0_description')
+
+    robot_ns = LaunchConfiguration('robot_ns')
+    profile = LaunchConfiguration('profile')
+    use_description = LaunchConfiguration('use_description')
+    use_rviz = LaunchConfiguration('use_rviz')
+    enable_mock_sources = LaunchConfiguration('enable_mock_sources')
+    hw_cmd_topic = LaunchConfiguration('hw_cmd_topic')
+    log_level = LaunchConfiguration('log_level')
+    use_sim_time = LaunchConfiguration('use_sim_time')
+
+    # Layer 1 (base) -> Layer 2 (safety) -> Layer 3 (profile) -> Layer 4 (inline)
+    base_yaml = PathJoinSubstitution([bringup_share, 'config', 'common_base.yaml'])
+    safety_yaml = PathJoinSubstitution([bringup_share, 'config', 'safety_limits.yaml'])
+    profile_yaml = PathJoinSubstitution([
+        bringup_share, 'config', [profile, TextSubstitution(text='.yaml')]
+    ])
+    shared_params = [base_yaml, safety_yaml, profile_yaml, {'use_sim_time': use_sim_time}]
+
+    description_launch = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            PathJoinSubstitution([desc_share, 'launch', 'display_joule0.launch.py'])
+        ),
+        launch_arguments={
+            'use_gui': 'false', 'use_adapter': 'false', 'use_rviz': use_rviz,
+        }.items(),
+        condition=IfCondition(use_description),
+    )
+
+    safety_stack = GroupAction([
+        PushRosNamespace(robot_ns),
+        description_launch,
+        Node(
+            package='joule0_bringup', executable='cmd_arbiter', name='cmd_arbiter',
+            parameters=shared_params,
+            arguments=['--ros-args', '--log-level', log_level], output='screen',
+        ),
+        Node(
+            package='joule0_bringup', executable='safety_gate', name='safety_gate',
+            parameters=shared_params,
+            remappings=[('cmd/safe_joint_vel', hw_cmd_topic)],
+            arguments=['--ros-args', '--log-level', log_level], output='screen',
+        ),
+        Node(
+            package='joule0_bringup', executable='link_diagnostics',
+            name='link_diagnostics', parameters=shared_params,
+            arguments=['--ros-args', '--log-level', log_level], output='screen',
+        ),
+        Node(
+            package='joule0_bringup', executable='heartbeat_pub', name='heartbeat_pub',
+            parameters=shared_params,
+            arguments=['--ros-args', '--log-level', log_level], output='screen',
+        ),
+        Node(
+            package='joule0_bringup', executable='mock_cmd_source', name='mock_auto_cmd',
+            condition=IfCondition(enable_mock_sources),
+            parameters=[{
+                'use_sim_time': use_sim_time, 'source_name': 'auto',
+                'output_topic': 'cmd/auto', 'velocities': [0.20, 0.10, 0.0, 0.0],
+                'enabled': False,
+            }],
+            output='screen',
+        ),
+        Node(
+            package='joule0_bringup', executable='mock_cmd_source', name='mock_teleop_cmd',
+            condition=IfCondition(enable_mock_sources),
+            parameters=[{
+                'use_sim_time': use_sim_time, 'source_name': 'teleop',
+                'output_topic': 'cmd/teleop', 'velocities': [-0.50, 0.0, 0.25, 0.0],
+                'enabled': False,
+            }],
+            output='screen',
+        ),
+    ])
+
+    return LaunchDescription([
+        DeclareLaunchArgument('robot_ns', default_value='joule0'),
+        DeclareLaunchArgument('profile', default_value='lab_bench'),
+        DeclareLaunchArgument('use_description', default_value='false'),
+        DeclareLaunchArgument('use_rviz', default_value='false'),
+        DeclareLaunchArgument('enable_mock_sources', default_value='true'),
+        DeclareLaunchArgument('hw_cmd_topic', default_value='cmd/safe_joint_vel'),
+        DeclareLaunchArgument('log_level', default_value='info'),
+        DeclareLaunchArgument('use_sim_time', default_value='false'),
+        SetEnvironmentVariable(
+            name='RCUTILS_CONSOLE_OUTPUT_FORMAT',
+            value='[{severity}] [{time}] [{name}]: {message}',
+        ),
+        LogInfo(msg=[
+            'Launching Joule 0 safety stack: ns=/', robot_ns,
+            ', profile=', profile, ', hw_cmd_topic=', hw_cmd_topic,
+        ]),
+        safety_stack,
+    ])
+\end{lstlisting}
+\end{BookPanel}
+
+这段 100 多行的脚本其实结构非常清爽，按自上而下的逻辑拆成五块就能完全吃透：
+\begin{enumerate}
+  \item \textbf{依赖导入与路径句柄（第 1--17 行）：}用 \code{FindPackageShare} 动态定位 \code{joule0_bringup} 和第 5 章的 \code{joule0_description} 安装目录，绝不写死本机绝对路径，这样队友克隆仓库编译后也能直接运行。
+  \item \textbf{读取参数占位与组装四层列表（第 19--34 行）：}把 8 个可配参数声明为 \code{LaunchConfiguration}，随后按顺序拼出 \code{shared_params}。第 31--33 行的 \code{[profile, TextSubstitution(text='.yaml')]} 会在运行时把传入的 \code{lab_bench} 自动拼成 \code{lab_bench.yaml}；末尾的 \code{use_sim_time} 字典先留好接口，第 7 章接入 \code{rosbag2} 回放与 MuJoCo 仿真时钟时就会直接生效。
+  \item \textbf{按需复用第 5 章模型（第 36--44 行）：}通过 \code{IncludeLaunchDescription} 嵌套调用第 5 章验证好的 \code{display_joule0.launch.py}，并用 \code{IfCondition(use_description)} 控制开关——这样纯通信安全测试时不必拉起图形界面，需要联动模型时加一个 \code{use_description:=true} 即可。
+  \item \textbf{打包节点栈并挂钩安全参数（第 46--89 行）：}\code{GroupAction} 内首句便通过 \code{PushRosNamespace} 压入 \code{robot_ns}，后续所有节点与子 Launch 都会自动归入同一命名空间。仔细看 \code{safety_gate} 的第 57 行：\code{remappings=[('cmd/safe_joint_vel', hw_cmd_topic)]}，这正是下一节对接不同硬件话题的接口。最后两个 \code{mock_cmd_source} 节点默认 \code{enabled: False}，防止一启动就往外乱发速度。
+  \item \textbf{声明默认值与统一日志格式（第 91--108 行）：}先列出全部 \code{DeclareLaunchArgument}，再用 \code{SetEnvironmentVariable} 统一终端日志输出格式，最后打印一条 \code{LogInfo} 汇总本次运行参数，启动瞬间就能一眼复核有没有选错配置档。
+\end{enumerate}
+
+\begin{note}
+在 \code{ament_python} 功能包里新增了 \code{launch/} 或 \code{config/} 目录后，别忘了检查 \code{setup.py} 的 \code{data_files} 列表是否把 \code{launch/*.launch.py} 和 \code{config/*.yaml} 安装进了 \code{share/<pkg>/}，否则 \code{ros2 launch} 会直接报错找不到文件。改完 \code{setup.py} 后，记得重新运行一次 \code{colcon build} 并 \code{source install/local_setup.bash}。
+\end{note}
+
+现在单台挖掘机的一键编排和参数分层已经走通了。可紧接着你会想到一个非常现实的课堂问题：明天实验课全班十个小组连在同一个局域网里，大家同时敲下刚才那条 \code{ros2 launch}，每个人的机器都叫 \code{/joule0}，消息全混在一起怎么办？下一节，我们就来彻底解决多组与多机并行的隔离问题。

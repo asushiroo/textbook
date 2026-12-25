@@ -5,7 +5,7 @@
 \section{本章综合实践：【实践主题】}
 \label{sec:XX-YY}
 
-本节落实目录规定的本章实践目标：\textbf{【用一句话概括本章动手验收目标，并说明无真机时的离线替代方案。】}
+本节整合前文各节内容，完成本章综合动手实践：\textbf{【用一句话概括本章实践目标，并说明无真机时的离线替代方案。】}
 
 \subsection{实验准备与环境核验}
 
@@ -44,15 +44,5 @@ ros2 launch joule0_example demo.launch.py
 \begin{safetychecktable}{第 X 章综合实践安全检查清单}{tab:XX-YY-safety-checklist}
   1 & 物理急停与净空 & Joule~0 硬件急停按钮处于触手可及位置，回转工作半径内无人员与杂物。 & \chkbox \\
   2 & 域与通信隔离 & 已设置小组专属 \code{ROS_DOMAIN_ID}，\code{ros2 node list} 中无其他小组节点。 & \chkbox \\
-  3 & 接口与限幅核验 & 关键话题名、单位与速度/角度上限已按附录 C 核验清单逐项确认。 & \chkbox \\
+  3 & 接口与限幅核验 & 关键话题名、单位与速度/角度上限已对照实机接口手册与现场探测结果逐项确认。 & \chkbox \\
 \end{safetychecktable}
-
-\subsection{实验结果定量评价表}
-
-为对接本套系教材附录 E 的工程评价口径，各小组须在实验报告中实测并填写表~\ref{tab:XX-YY-eval-rubric} 所列定量指标，并附带终端日志或截图作为可复现证据。
-
-\begin{evalrubrictable}{第 X 章实践结果定量评价指标体系}{tab:XX-YY-eval-rubric}
-  功能完整与通过率 & 对照各阶段验收命令检查输出 & 100\% 阶段通过，0 报错 & \recordline \\
-  关键时延 / 误差指标 & 使用 CLI 工具或日志时间戳实测 & 满足本章设计阈值 & \recordline \\
-  安全事件与排障耗时 & 统计异常触发次数与注入故障定位耗时 & 安全事件数为 0；5~min 内定位 & \recordline \\
-\end{evalrubrictable}

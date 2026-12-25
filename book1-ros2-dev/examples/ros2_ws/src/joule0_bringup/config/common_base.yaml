@@ -1,0 +1,47 @@
+# Layer 1: Shared baseline parameters for all Joule 0 deployments.
+# Wildcard /** matches nodes placed inside any namespace (e.g. /group_a).
+/**:
+  ros__parameters:
+    joint_names: ["turret_joint", "boom_joint", "arm_joint", "bucket_joint"]
+
+/**/cmd_arbiter:
+  ros__parameters:
+    source_names: ["override", "teleop", "auto"]
+    source_topics: ["cmd/override", "cmd/teleop", "cmd/auto"]
+    source_priorities: [100, 60, 20]
+    source_timeouts_sec: [0.30, 0.40, 0.50]
+    release_hold_sec: 0.25
+    output_topic: "cmd/arbitrated"
+    active_source_topic: "arbiter/active_source"
+    publish_rate_hz: 20.0
+
+/**/safety_gate:
+  ros__parameters:
+    input_cmd_topic: "cmd/arbitrated"
+    output_cmd_topic: "cmd/safe_joint_vel"
+    heartbeat_topic: "safety/heartbeat"
+    estop_topic: "safety/estop"
+    status_topic: "safety/status"
+    output_rate_hz: 20.0
+    zero_cmd_epsilon: 0.01
+
+/**/link_diagnostics:
+  ros__parameters:
+    monitored_topic: "safety/heartbeat"
+    expected_hz: 10.0
+    min_ok_hz: 8.0
+    warn_jitter_ms: 35.0
+    warn_latency_ms: 80.0
+    error_latency_ms: 200.0
+    stale_timeout_sec: 0.50
+    window_size: 30
+    publish_rate_hz: 2.0
+
+/**/heartbeat_pub:
+  ros__parameters:
+    topic: "safety/heartbeat"
+    sender_id: "operator_workstation"
+    rate_hz: 10.0
+    alive: true
+    drop_rate: 0.0
+    extra_delay_ms: 0.0

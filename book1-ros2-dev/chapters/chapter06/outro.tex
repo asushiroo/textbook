@@ -1,0 +1,51 @@
+% =========================================================================
+% 第 6 章章末收束：常见问题排障 + 本章习题 + 参考思路与答案提示
+% =========================================================================
+
+\chapterfaq
+
+\begin{enumerate}
+  \item \textbf{修改了 YAML 参数文件，启动后节点却没有任何变化，终端也不报错怎么办？}
+
+  九成是因为节点放进了命名空间（例如 \code{/joule0}），但 YAML 根键漏写了双星号通配符，依然写成 \code{safety_gate:}，导致与节点完全限定名 \code{/joule0/safety_gate} 失配而被静默跳过。把根键改成 \code{/**/safety_gate:}，然后用 \code{ros2 param dump /joule0/safety_gate} 核对实际读入的值即可。
+
+  \item \textbf{心跳节点明明在正常发布，为什么 \code{safety_gate} 始终停在 \code{COMMS_LOST}？}
+
+  首先运行 \code{ros2 topic info /joule0/safety/heartbeat --verbose} 检查两端的 QoS 匹配情况。最常见的原因是违反了 DDS RxO 规则：发布端承诺的 \code{offered deadline} 大于订阅端要求的 \code{requested deadline}，或者一端是 \code{BEST_EFFORT} 另一端强求 \code{RELIABLE}。把 \code{heartbeat_pub} 的承诺周期收紧到不大于安全门的超时阈值，两端就能立刻握手。
+
+  \item \textbf{在终端里用 \code{ros2 topic pub} 发软件急停，为什么安全门毫无反应？}
+
+  因为 \code{ros2 topic pub} 默认使用 \code{VOLATILE} 持久性，而 \code{safety_gate} 订阅急停话题要求 \code{TRANSIENT_LOCAL}，属于 QoS 不兼容。手动命令行测试急停时，务必显式加上 \code{--qos-reliability reliable --qos-durability transient_local}。
+
+  \item \textbf{明明在终端里改了 \code{ROS_DOMAIN_ID}，为什么 \code{ros2 node list} 还是显示旧域的节点？}
+
+  ROS~2 CLI 为了加快查询速度，会在后台常驻一个 \code{ros2 daemon} 缓存发现表；切换环境变量后它可能还没跟着更新。在新的环境变量下依次执行 \code{ros2 daemon stop} 和 \code{ros2 daemon start}，旧缓存就会立刻清干净。
+
+  \item \textbf{\code{link_diagnostics} 报出负延迟（例如 $-45\,\mathrm{ms}$）正常吗？}
+
+  不正常，这说明跨主机联调时发送端和接收端的系统时钟没有对齐（发送端表跑得更快），或者是同一套系统里一部分节点开了 \code{use_sim_time:=true} 另一部分没开。跨机联调前请先用 \code{chronyc tracking} 检查 NTP/Chrony 校时状态，同机测试先核对时钟源是否统一。
+
+  \item \textbf{执行 \code{ros2 launch joule0_bringup ...} 时提示找不到 Launch 或 YAML 配置文件？}
+
+  先检查 \code{setup.py} 的 \code{data_files} 是否把 \code{launch/*.launch.py} 与 \code{config/*.yaml} 安装进了 \code{share/joule0_bringup/}；确认无误后重新执行一次 \code{colcon build --packages-select joule0_bringup --symlink-install}，并在当前终端重新 \code{source install/local_setup.bash}。
+
+  \item \textbf{调用 \code{safety/reset_estop} 总是返回 \code{success: false}，该怎么快速定位卡在哪一条？}
+
+  先别盲目重试，直接看服务返回里的 \code{message} 字段，它会明确告诉你拦在“急停未释放”“心跳不健康”还是“上游存在非零指令”哪一道门槛上。最常见的情况是忘了关掉 \code{mock_auto_cmd} 或手里的摇杆没回中，先读一眼 \code{cmd/arbitrated} 确认四关节速度全部归零后再调用复位即可。
+\end{enumerate}
+
+\begin{chapterproblems}
+  \item \textbf{（概念与原理辨析）} 分别说明 \code{ROS_DOMAIN_ID}、命名空间（Namespace）与话题重映射（Remapping）在 ROS~2 中的作用层次。为什么实验室多组各自调试 Joule~0 应优先隔离 \code{ROS_DOMAIN_ID}，而单组内测试“挖掘机—矿卡双机协同”却必须共用同一 \code{ROS_DOMAIN_ID} 并改用命名空间？
+  \item \textbf{（YAML 排错分析）} 某同学把 \code{config/real_machine.yaml} 的根键写成 \code{safety_gate:}，并在 Launch 中通过 \code{PushRosNamespace('joule0')} 启动节点，结果发现真机依然沿用了代码里的偏大默认速度上限。请解释这一隐蔽故障的成因，并给出两种在运行期核验参数是否真正生效的 CLI 手段。
+  \item \textbf{（定量设计与整定计算）} 某矿山无线局域网下操作台以 $f_{\mathrm{hb}} = 10\,\mathrm{Hz}$ 发送心跳，实测到达抖动 $\sigma_{\Delta t} = 25\,\mathrm{ms}$，安全门控制频率 $f_{\mathrm{gate}} = 20\,\mathrm{Hz}$，回转平台底层制动延迟 $T_{\mathrm{act}} = 80\,\mathrm{ms}$。若要求回转平台以最大速度 $v_{\max} = 0.45\,\mathrm{rad/s}$ 旋转时，突发断网导致的最大额外滑行角位移不超过 $\Delta\theta_{\mathrm{allow}} = 0.27\,\mathrm{rad}$，请利用式~(\ref{eq:06-05-tstop}) 与式~(\ref{eq:06-05-hb-tuning}) 计算心跳超时阈值 $T_{\mathrm{hb,timeout}}$ 的合理整定区间。
+  \item \textbf{（工程编程拓展）} 在 \code{joule0_bringup} 基础上任选一项改进并补充对应 \code{unittest} 单元测试：（a）参考 \code{twist_mux}，为 \code{cmd_arbiter} 增加锁定通道（Lock Topic），当锁信号为 \code{true} 时屏蔽所有低优先级源但允许 \code{override} 穿透；（b）为 \code{safety_gate} 增加关节加速度突变率限幅 $|\Delta v_j / \Delta t| \le a_{j,\max}$，抑制控制权切换瞬间的机械冲击。
+  \item \textbf{（综合拓展与系统思考）} 第 7 章中我们将用 \code{rosbag2} 回放真机数据，并把本章节点切入现成 MuJoCo 仿真环境；在后续接入自主作业规划或智能决策节点时，这些上层模块也将通过 \code{cmd/auto} 话题接入系统。请结合本章内容思考：（a）离线回放旧 \code{rosbag2} 数据包时，为什么必须防止录制的旧控制指令意外流入 Joule~0 真机？本章哪些机制可直接构建防误触隔离？（b）当上层规划或决策节点偶发输出异常跳变值或出现计算卡顿时，本章通信安全门能够拦住哪些风险，又有哪些物理层面的约束需要交由下层控制器或专门的安全滤波模块处理？
+\end{chapterproblems}
+
+\begin{answerhints}
+  \item \code{ROS_DOMAIN_ID} 在 DDS 发现层实现硬隔离（跨域彻底不可见）；Namespace 在同域内按路径前缀做逻辑分组，支持跨命名空间协同通信；Remapping 负责单个节点接口解耦接线。多组独立实验需严防跨组串台，故隔域；双机协同需要互相订阅状态与调度话题，故须同域分命名空间。
+  \item 压入 \code{/joule0} 后节点 FQN 变为 \code{/joule0/safety_gate}，与根键 \code{safety_gate:} 不匹配导致 YAML 被静默跳过。应改为 \code{/**/safety_gate:}，并用 \code{ros2 param get /joule0/safety_gate max_joint_vel_rad_s} 或 \code{ros2 param dump /joule0/safety_gate} 核验。
+  \item 由 $T_{\mathrm{hb}} = 0.10\,\mathrm{s}$、$\sigma_{\Delta t} = 0.025\,\mathrm{s}$ 得下界 $3 T_{\mathrm{hb}} + 3\sigma_{\Delta t} = 0.375\,\mathrm{s}$；由 $T_{\mathrm{gate}} = 0.05\,\mathrm{s}$、$T_{\mathrm{act}} = 0.08\,\mathrm{s}$ 与 $\Delta\theta_{\mathrm{allow}}/v_{\max} = 0.27/0.45 = 0.60\,\mathrm{s}$ 得上界 $0.60 - 0.05 - 0.08 = 0.47\,\mathrm{s}$。故合理整定区间为 $[0.375\,\mathrm{s},\; 0.47\,\mathrm{s}]$（工程上可取 $0.40\,\mathrm{s}$ 或 $0.45\,\mathrm{s}$）。
+  \item 优先在纯 Python 核心层（\code{arbitration_core.py} 或 \code{safety_core.py}）新增状态变量与单步更新函数，在 \code{test_safety_stack.py} 验证边界条件后，再到外层 ROS~2 节点挂载对应订阅或参数接口。
+  \item （a）\code{rosbag2 play} 会把录制话题原样重发回计算图，应组合使用独立 \code{ROS_DOMAIN_ID}、\code{--topics} 过滤、重映射至只读分析命名空间及物理断开真机驱动四重防线；（b）本章通信安全门负责超时失联兜底、\code{NaN} 熔断、急停锁存与硬速度包络，而关节位置软硬限位、防自碰与工作空间动力学约束则需要由下层运动控制器和专门的安全滤波模块共同保障，构成纵深安全防护体系。
+\end{answerhints}
