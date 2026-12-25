@@ -39,3 +39,18 @@
 | 物理急停按钮位置与触发机制 | `[待确认]`（硬断电 / 驱动使能切断 / 软硬件联动） | `[待确认]` |
 | 底层硬件看门狗超时阈值 | `[待确认]` | `[待确认]` |
 | 人工遥控 / 自主控制切换开关 | `[待确认]` | `[待确认]` |
+
+## 5. 数字孪生 K5901 CAD 参考（当前模型资产）
+
+> 以下数值来自虚拟机中 `~/repos/joule0-simulator` 的 K5901 产品 CAD 闭链模型，用于第 5 章对照；它们不是最终机械标准，也不等同于教学用四关节串联 Xacro 的尺寸。
+> 模型文件：`src/excavator_sim/assets/k5901_closed_chain/joule0_k5901.xml`。2026-12-25 读取。
+
+| 关系（子相对父） | 位移（m，x / y / z） | 备注 |
+|---|---|---|
+| `turret_link` / `base_link` | `0 / 0 / 0.085644` | 回转平台相对底盘高度 |
+| `boom_link` / `turret_link` | `0.024395 / 0 / 0.051220` | 动臂铰点 |
+| `arm_link` / `boom_link` | `0.323496 / 0 / 0.050560` | 斗杆铰点 |
+| `bucket_link` / `arm_link` | `0.149226 / 0 / 0.003653` | 属具铰点 |
+| `ee_site` / `bucket_link` | `0.105 / 0 / -0.015` | 工具参考点 |
+
+当前数字孪生工程的坐标配置：`config/coordinate_frames.toml` 默认 `k5901_v2`，`config/coordinate_frames.orangepi.toml` 使用 `k5901_v1`；profile 尚未由项目宣布为最终机械标准，数据交付时必须连同 profile / 版本记录。

@@ -236,7 +236,19 @@ URDF 的 link--joint 关系必须是一棵树：每个非根 link 恰好有一�
 
 \begin{note}
 本节把“零位偏置写进 joint origin”的做法是为了让课堂示例的 URDF 关节变量直接复用 3.2 节的语义角。它依赖 5.1 节选定的 body 坐标方案及 $+y$ 为 pitch 轴的简化假设；真实整机的 STL 体坐标（例如平台文档中的 \texttt{k5901\_v1}/\texttt{k5901\_v2}）、装配零位和几何姿态仍须按设备文档核对。若接口发布的是几何相对角、若是别的坐标方案，转换位置和符号必须按实际标定重新推导，不能照抄这里的 $90^\circ$、$20^\circ$ 偏置符号。
-\end{note}
+\begin{remark}
+数字孪生工程当前使用的 K5901 产品 CAD 可以作为真实几何的对照。CAD 零位下，主链相邻铰点的相对位置（m）为
+\[
+\begin{aligned}
+\texttt{turret\_link}/\texttt{base\_link}&=(0,0,0.0856),\\
+\texttt{boom\_link}/\texttt{turret\_link}&=(0.0244,0,0.0512),\\
+\texttt{arm\_link}/\texttt{boom\_link}&=(0.3235,0,0.0506),\\
+\texttt{bucket\_link}/\texttt{arm\_link}&=(0.1492,0,0.0037),\\
+\texttt{ee\_site}/\texttt{bucket\_link}&=(0.105,0,-0.015).
+\end{aligned}
+\]
+这些是闭链 CAD 的位姿参考，不是上表的四关节教学主链参数。完整 K5901 模型还包含液压缸、四连杆约束以及动臂/斗杆 body 坐标绕 $y$ 轴的零位偏转；直接把几个长度填进上面的 Xacro，并不能得到与数字孪生一致的模型。若要把模型用于实机对齐，应直接采用闭链 CAD/模型资产，并同时记录所用的 \texttt{profile} 和版本。
+\end{remark}
 
 \subsection{生成、检查与迭代}
 
@@ -261,8 +273,17 @@ ros2 run xacro xacro \
 
 若系统提供独立命令（安装了 \texttt{xacro} 包通常会有），也可以直接写 \texttt{xacro 文件路径}。\texttt{check\_urdf} 的输出应能看到根 link 为 \texttt{base\_link}、末端有 \texttt{ee\_site}，以及 \texttt{turret}、\texttt{boom}、\texttt{arm}、\texttt{bucket} 的链关系；如果它报告找不到某个 parent/child 或 XML 语法错误，先修模型，不要急着启动 RViz2。
 
+在虚拟机的 ROS 2 Lyrical 环境中实际执行时，\texttt{xacro} 展开成功，\texttt{check\_urdf} 返回 \texttt{Successfully Parsed XML}，输出的根链为 \texttt{base\_link}$\to$\texttt{turret\_link}$\to$\texttt{boom\_link}$\to$\texttt{arm\_link}$\to$\texttt{bucket\_link}$\to$\texttt{ee\_site}。为了检查模型，还在同一环境中用 \texttt{robot\_state\_publisher} 和 RViz2 单独加载了一次，结果见图~\ref{fig:05-03-rviz-preview}。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.56\linewidth]{chapters/chapter05/images/ch05_s03_rviz_model.png}
+  \caption{在虚拟机 ROS 2 Lyrical 环境中展开本章 Xacro 后，由 \texttt{robot\_state\_publisher} 发布并在 RViz2 中显示的简化教学主链。图中只保留用于检查关节名、零位偏置和 TF 拓扑的盒形连杆，没有液压缸、四连杆和真实 CAD 网格；真实 K5901 的闭链模型见 5.1 节}
+  \label{fig:05-03-rviz-preview}
+\end{figure}
+
 \begin{note}
-本节结束时还没有运行 \texttt{robot\_state\_publisher}。5.4 节启动它并给出 \texttt{robot\_description} 后，URDF 才会变成 TF 边；而在 5.4 的完整链运行期间，要停止 5.2 节手写的 \texttt{turret\_broadcaster}，否则两个作者都会发布 \texttt{base\_link}$\to$\texttt{turret\_link}，造成重复或冲突。5.2 节的静态 \texttt{world}$\to$\texttt{base\_link} 可以保留，因为 URDF 的根只是 \texttt{base\_link}。
+图~\ref{fig:05-03-rviz-preview} 只是为了检查模型而在虚拟机里单独加载的一次验证；正文流程到 5.4 节才启动 \texttt{robot\_state\_publisher}，由它把 URDF 变成 TF 边。5.4 节启动完整链期间，要停止 5.2 节手写的 \texttt{turret\_broadcaster}，否则两个作者都会发布 \texttt{base\_link}$\to$\texttt{turret\_link}，造成重复或冲突。5.2 节的静态 \texttt{world}$\to$\texttt{base\_link} 可以保留，因为 URDF 的根只是 \texttt{base\_link}。
 \end{note}
 
 \paragraph{建模自查清单}
