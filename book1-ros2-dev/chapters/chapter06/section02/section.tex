@@ -1,176 +1,250 @@
-% =========================================================================
-\section{命名空间隔离与话题重映射（多机与多组实验防冲突）}
+\section[命名空间隔离与话题重映射]{命名空间（Namespace）隔离与话题重映射（多机/多组实验防冲突）}
 \label{sec:06-02}
 
-把十个没有做隔离的 ROS~2 小组放进同一个实验室 Wi-Fi，就像让十个施工班组共用同一台对讲机频道：A 组同学刚对着麦喊一声“动臂抬起”，B 组桌面上的 Joule~0 听见一模一样的话题名，也跟着动起来了。反过来，在真实矿山现场（对应第二册的挖-运多机协同场景），同一台主机或同一局域网下又确实需要同时调度两台设备，并且让它们互相读取状态。既要“该隔开的彻底隔开”，又要“该协同的井水不犯河水”，靠的就是这一节要讲的三层机制：\code{ROS_DOMAIN_ID}、命名空间（Namespace）与话题重映射（Remapping）。
+两组同学在同一通信域调试沙盘。甲组的动臂角度在两个读数间跳动，乙组一退出，甲组的曲线就恢复正常。先查一查，究竟有几个发布者在发送角度？
 
-\subsection{动手先行：同域双组零冲突编排体验}
+\subsection{从名称写法推导话题全名}
 
-我们先在同一台电脑上同时拉起 \code{/group_a} 和 \code{/group_b} 两套一模一样的安全控制栈，看看怎么做到只让 A 组动、B 组纹丝不动。打开终端 A，先收紧本机发现范围并指定独立域编号，再启动双组编排文件：
-
-\begin{BookPanel}{终端 A\quad 设定隔离域并启动双组并行栈}{Bash}
-\begin{lstlisting}[style=bookCommand]
-export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
-export ROS_DOMAIN_ID=46
-ros2 launch joule0_bringup multi_group.launch.py
-\end{lstlisting}
-\end{BookPanel}
-
-紧接着在终端 B 里使用\textbf{完全相同的环境变量}，先列出当前节点，再只给 \code{/group_a} 解锁并打开它的自主模拟源，最后分别查看两组的最终输出话题：
-
-\begin{BookPanel}{终端 B\quad 仅驱动 \texttt{/group\_a} 并对比两组输出}{Bash}
-\begin{lstlisting}[style=bookCommand]
-export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
-export ROS_DOMAIN_ID=46
-
-ros2 node list
-ros2 service call /group_a/safety/reset_estop std_srvs/srv/Trigger "{}"
-ros2 param set /group_a/mock_auto_cmd enabled true
-ros2 topic echo /group_a/actuator/joint_vel_cmd --once
-ros2 topic echo /group_b/actuator/joint_vel_cmd --once
-\end{lstlisting}
-\end{BookPanel}
-
-\begin{BookPanel}{运行结果\quad 双组隔离节点清单与输出对比}{Output}
-\begin{lstlisting}[style=bookOutput]
-# --- ros2 node list (摘录) ---
-/group_a/cmd_arbiter
-/group_a/safety_gate
-/group_b/cmd_arbiter
-/group_b/safety_gate
-
-# --- /group_a/actuator/joint_vel_cmd ---
-header:
-  frame_id: NORMAL
-name: [turret_joint, boom_joint, arm_joint, bucket_joint]
-velocity: [0.2, 0.1, 0.0, 0.0]
-
-# --- /group_b/actuator/joint_vel_cmd ---
-header:
-  frame_id: LATCHED_STOP
-name: [turret_joint, boom_joint, arm_joint, bucket_joint]
-velocity: [0.0, 0.0, 0.0, 0.0]
-\end{lstlisting}
-\end{BookPanel}
-
-先别急着深究 \code{reset_estop} 和 \code{LATCHED_STOP} 背后的状态机细节（6.5 节我们会逐行拆解），这里你先看清结果里的两处关键现象：第一，虽然两套节点跑的是同一份可执行程序，但在 \code{ros2 node list} 里已经清晰分家成了 \code{/group_a/*} 和 \code{/group_b/*}；第二，\code{/group_a/actuator/joint_vel_cmd} 已经带着 \code{NORMAL} 状态稳定输出 \code{[0.2, 0.1, 0.0, 0.0]}，而隔壁的 \code{/group_b/actuator/joint_vel_cmd} 全程维持全零速度与 \code{LATCHED_STOP}，丝毫没有受到干扰。另外你可能也注意到了，6.1 节里安全门的输出明明叫 \code{cmd/safe_joint_vel}，这里怎么变成了 \code{actuator/joint_vel_cmd}？那正是话题重映射在起作用。
-
-\subsection{名称解析规则与三层隔离机制选型}
-
-想让命名空间真正生效，你在写节点代码时就得守住 ROS~2 的\keypoint{名称解析（Name Resolution）}规矩。一个斜杠之差，就会让整个隔离前功尽弃：
-
-\begin{definition}{ROS~2 资源名称三类解析规则}{06-02-name-resolution}
-假设某节点位于命名空间 \code{/group_a}，节点名为 \code{safety_gate}，源码里访问的话题、服务或动作名按前缀分为三类：
-\begin{itemize}
-  \item \textbf{相对名称（Relative Name，无前导斜杠）：}例如 \code{cmd/safe_joint_vel}，运行时自动拼接所在命名空间，解析为 \code{/group_a/cmd/safe_joint_vel}。\textbf{业务节点源码应一律优先使用相对名称。}
-  \item \textbf{全局名称（Global Name，以 \texttt{/} 开头）：}例如 \code{/cmd/safe_joint_vel}，会无视外层命名空间，直接挂在根路径下。除了仿真时钟 \code{/clock}、全局坐标树 \code{/tf} 等极少数公共总线外，在普通业务节点里硬编码全局名称会直接破坏多机隔离。
-  \item \textbf{私有名称（Private Name，以 \texttt{\textasciitilde/} 开头）：}例如 \code{~/debug_state}，会自动展开为 \code{/group_a/safety_gate/debug_state}，适合承载只属于本节点的内部调试接口。
-\end{itemize}
+\begin{definition}{命名空间}{06-02-ns}
+命名空间是组织 ROS~2 名称的层次前缀。节点在解析相对名称时使用自己的命名空间。以斜杠开头、无需借助节点上下文就能确定的完整名称称为全限定名（Fully Qualified Name，FQN）。
 \end{definition}
 
-看到这里你可能会问：既然有命名空间，为什么前面还要配 \code{ROS_DOMAIN_ID}？三者各自管什么、什么时候该用哪一层？表~\ref{tab:06-02-isolation} 把它们的边界摊开对比了一遍。
+两组的命名空间分别为 \code{/team_a} 和 \code{/team_b}，节点均名为 \code{monitor}。其中，甲组监测节点的全名是 \mbox{\code{/team_a/monitor}}。订阅话题的全名是否也包含 \code{monitor}？这取决于程序采用的\href{https://design.ros2.org/articles/topic_and_service_names.html}{名称写法}。
 
 \begin{table}[htbp]
-\centering
-\caption{ROS~2 三层隔离与解耦机制工程选型对照表}
-\label{tab:06-02-isolation}
-\small
-\begin{tabularx}{\linewidth}{L{0.21\linewidth}L{0.19\linewidth}L{0.27\linewidth}Y}
+\centering\small
+\caption{两个同名节点在不同命名空间中解析话题名的结果}\label{tab:06-02-names}
+\begin{tabularx}{\linewidth}{@{}llYY@{}}
 \toprule
-隔离 / 解耦机制 & 作用层次 & 典型适用场景 & 局限与注意事项 \\
+名称形式 & 程序中的名称 & 甲组解析结果 & 乙组解析结果\\
 \midrule
-\code{ROS_DOMAIN_ID} 与发现范围 & DDS 传输与发现层（环境变量） & 实验室同一局域网多组各自调试；离线回放安全隔离 & 不同域之间\textbf{彻底不可见}；建议取 1--101，ROS~2 Jazzy 中用 \code{ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST} 替代旧版 \code{ROS_LOCALHOST_ONLY} \\
-命名空间 \code{PushRosNamespace} & 计算图逻辑路径层 & 单机双组对照测试；同域内多台挖掘机与矿卡协同调度 & 同域内彼此可见，方便跨命名空间协作；要求源码用相对名且 YAML 用 \code{/**/} 通配 \\
-重映射 \code{remappings} & 单个节点接口接线层 & 把通用输出 \code{cmd/safe_joint_vel} 接到真机或仿真实际话题 & 发布端与订阅端须成对匹配；只改一端会造成静默断链 \\
+相对名称 & \code{state} & \code{/team_a/state} & \code{/team_b/state}\\
+私有名称 & \code{~/state} & \code{/team_a/monitor/state} & \code{/team_b/monitor/state}\\
+绝对名称 & \code{/state} & \code{/state} & \code{/state}\\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-\begin{remark}
-在实验室多人共用网络时，请牢记一条顺口溜：\keypoint{“外层用 \code{ROS_DOMAIN_ID} 把小组彻底隔开，内层用命名空间区分单组内的多台设备或对照组，末端靠重映射把通用程序接到真实驱动或仿真话题上。”}
-\end{remark}
+表~\ref{tab:06-02-names} 中，普通相对名称只拼接命名空间，私有名称的 \code{~} 展开为节点全名。把甲组节点改名为 \code{viewer}，只有第二行随之改变。私有名称适合组织节点自身的诊断信息，其他节点知道全名后仍可以订阅。
 
-\subsection{源码拆解：复用模板实现双组隔离与接口重映射}
+\keypoint{为什么改了节点名还会串组？}\quad 即使发布节点叫 \code{source_a} 和 \code{source_b}，只要它们向 \code{/state} 发布同类型消息，且发现正常、QoS 兼容，订阅该话题的节点就可能收到两组数据。
 
-回到刚才跑通的双组实验，其实我们根本没有重写一遍那 100 多行编排代码。图~\ref{fig:06-02-ns-remap} 展示了双组编排的逻辑拓扑：\code{multi_group.launch.py} 直接把 6.1 节写好的 \code{joule0_system.launch.py} 当成可复用模板实例化了两次，只是每次传入不同的 \code{robot_ns}，再统一把输出重映射为 \code{actuator/joint_vel_cmd}。
+\keypoint{先确定哪些数据应当共享}\quad 组内状态可用相对名称 \code{state}。若整个沙盘共用一个仿真时钟，可共用 \code{/clock}，并指定唯一的时钟发布者。
 
-\begin{figure}[htbp]
-\centering
-\begin{tikzpicture}[node distance=4mm and 6mm, >=Stealth]
-  % Group A
-  \node[block, text width=24mm] (a_arb) {\texttt{cmd\_arbiter}};
-  \node[block, text width=24mm, right=7mm of a_arb, draw=safetyred, fill=safetyred!5] (a_gate) {\texttt{safety\_gate}};
-  \node[topicbox, text width=54mm, right=11mm of a_gate] (a_out) {\texttt{/group\_a/actuator/joint\_vel\_cmd}};
-  \draw[ctrlflow] (a_arb) -- (a_gate);
-  \draw[ctrlflow] (a_gate) -- node[above, font=\scriptsize]{重映射} (a_out);
-  \node[draw=main, dashed, rounded corners=3pt, inner sep=5.5pt,
-        fit=(a_arb)(a_gate)(a_out),
-        label={[anchor=south west, font=\footnotesize\bfseries, text=main]north west:命名空间 \texttt{/group\_a}}] (boxA) {};
+\keypoint{通信域与命名空间}\quad 同域各组可以发现彼此的节点，用不同的话题全名分开数据。若还需隔离发现范围，可为各组分配不同的 \mbox{\code{ROS_DOMAIN_ID}}。两种方法都不能替代身份认证和访问控制。
 
-  % Group B
-  \node[block, text width=24mm, below=20mm of a_arb] (b_arb) {\texttt{cmd\_arbiter}};
-  \node[block, text width=24mm, right=7mm of b_arb, draw=safetyred, fill=safetyred!5] (b_gate) {\texttt{safety\_gate}};
-  \node[topicbox, text width=54mm, right=11mm of b_gate] (b_out) {\texttt{/group\_b/actuator/joint\_vel\_cmd}};
-  \draw[ctrlflow] (b_arb) -- (b_gate);
-  \draw[ctrlflow] (b_gate) -- node[above, font=\scriptsize]{重映射} (b_out);
-  \node[draw=third, dashed, rounded corners=3pt, inner sep=5.5pt,
-        fit=(b_arb)(b_gate)(b_out),
-        label={[anchor=south west, font=\footnotesize\bfseries, text=third]north west:命名空间 \texttt{/group\_b}}] (boxB) {};
+\keypoint{动手准备}\quad 在同一台装有 ROS~2 Lyrical 和 Fast DDS 的 Ubuntu 计算机上打开两个 Bash 终端 A 和 B。在两个终端分别执行以下命令。若域 62 已被占用，两端统一改用另一个空闲域。
+\begin{BookPanel}{终端 A、B\quad 设置本机通信环境并检查示例包}{Bash}
+\begin{lstlisting}[style=bookCommand]
+source /opt/ros/lyrical/setup.bash
+export ROS_DOMAIN_ID=62
+export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+unset ROS_STATIC_PEERS
+ros2 pkg executables demo_nodes_cpp
+\end{lstlisting}
+\end{BookPanel}
+确认列表中有 \code{talker} 和 \code{listener}。若缺少示例包，请安装 \code{ros-lyrical-demo-nodes-cpp}。
 
-  % Isolation barrier line
-  \draw[safetyred!70, dotted, line width=1pt] ([yshift=-5.5mm]boxA.south west) -- ([yshift=-5.5mm]boxA.south east)
-        node[midway, fill=white, inner sep=2pt, font=\scriptsize, text=safetyred] {同域双栈逻辑隔离：话题、服务与参数完全不串台};
-\end{tikzpicture}
-\caption{通过 \texttt{PushRosNamespace} 与 \texttt{remappings} 复用同一套节点实现双组隔离}
-\label{fig:06-02-ns-remap}
-\end{figure}
+\ifdefined\ReviewMode\ifdefstring{\ReviewMode}{section}{\clearpage}{}\fi
 
-看看 \code{launch/multi_group.launch.py} 的完整实现，总共不到 35 行：
+\subsection{在启动时重映射话题}
 
-\begin{BookPanel}{Python\quad 同域双组零冲突编排脚本}{launch/multi\_group.launch.py}
-\begin{lstlisting}[style=bookSource]
-from launch import LaunchDescription
-from launch.actions import IncludeLaunchDescription
-from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import PathJoinSubstitution
-from launch_ros.substitutions import FindPackageShare
+示例包 \code{demo_nodes_cpp} 的发布和订阅程序都使用相对名称 \code{chatter}。现在约定甲组通过 \code{status} 传送消息。在终端 A 启动发布端，并用重映射规则指定新名称。
 
-
-def generate_launch_description() -> LaunchDescription:
-    system_launch = PathJoinSubstitution([
-        FindPackageShare('joule0_bringup'), 'launch', 'joule0_system.launch.py'
-    ])
-
-    group_a = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(system_launch),
-        launch_arguments={
-            'robot_ns': 'group_a',
-            'profile': 'lab_bench',
-            'use_description': 'false',
-            'enable_mock_sources': 'true',
-            'hw_cmd_topic': 'actuator/joint_vel_cmd',
-        }.items(),
-    )
-
-    group_b = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(system_launch),
-        launch_arguments={
-            'robot_ns': 'group_b',
-            'profile': 'lab_bench',
-            'use_description': 'false',
-            'enable_mock_sources': 'true',
-            'hw_cmd_topic': 'actuator/joint_vel_cmd',
-        }.items(),
-    )
-
-    return LaunchDescription([group_a, group_b])
+\begin{BookPanel}{终端 A\quad 启动甲组发布节点}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 run demo_nodes_cpp talker --ros-args \
+  -r __ns:=/team_a -r __node:=source -r chatter:=status
 \end{lstlisting}
 \end{BookPanel}
 
-拆开来看，这里只有两步动作：第 9--11 行先拼出单机主控 Launch 的安装路径；第 13--33 行连续调用两次 \code{IncludeLaunchDescription}，分别把 \code{robot_ns} 设为 \code{group_a} 与 \code{group_b}，同时把 \code{hw_cmd_topic} 改写成相对路径 \code{actuator/joint_vel_cmd}。由于 \code{joule0_system.launch.py} 内部已经用 \code{PushRosNamespace(robot_ns)} 包住了所有节点，且给 \code{safety_gate} 配了 \code{remappings=[('cmd/safe_joint_vel', hw_cmd_topic)]}，运行时两条输出话题就会自动展开为 \code{/group_a/actuator/joint_vel_cmd} 和 \code{/group_b/actuator/joint_vel_cmd}。将来接入 Joule~0 真机或者第 7 章的 MuJoCo 桥接节点时，如果对方订阅的驱动话题叫别的名字，你只需要改一下 \code{hw_cmd_topic:=...}，不用动安全门一行源码。
+\code{--ros-args} 引出 ROS 参数，每个 \code{-r} 后接一条规则，\code{:=} 左侧写原名或特殊标识，右侧写目标。
 
-\begin{note}
-有两个排障现场高频坑值得提前记下：第一，在终端里改完 \code{ROS_DOMAIN_ID} 后，如果敲 \code{ros2 node list} 还是看见旧域里的“幽灵节点”，通常是因为 ROS~2 后台守护进程缓存了旧的发现表，依次运行 \code{ros2 daemon stop} 和 \code{ros2 daemon start} 即可刷新；第二，话题重映射只改了发布端却忘了改订阅端，系统不会报错，而是静默断链。
-\end{note}
+\keypoint{（1）先确定节点身份}\quad 按 ROS~2 的\href{https://design.ros2.org/articles/static_remapping.html}{静态重映射规则}，先处理节点名，再处理命名空间，最后处理普通名称。上例中节点名变为 \code{source}，命名空间为 \code{/team_a}，节点全名就是 \code{/team_a/source}。
 
-话说到这儿，如果真的不小心把重映射拼错了一个字母，或者实验室 Wi-Fi 突然抖动丢包，节点既不崩溃也不弹窗，挖掘机却一动不动，你该怎么在两分钟内锁定病因？这就轮到下一节的调试诊断工具登场了。
+\keypoint{（2）再确定话题去向}\quad 相对名称 \code{chatter} 在该节点下展开为 \code{/team_a/chatter}，与规则左侧展开后的名称一致。规则右侧的 \code{status} 也是相对名称，因此实际发布到 \code{/team_a/status}。若右侧多写一个斜杠，结果就会改变。
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x=.01\linewidth,y=1cm,font=\small,
+ep/.style={draw=structurecolor,rounded corners=2pt,fill=structurecolor!4,minimum height=6.5mm,inner xsep=5pt,font=\footnotesize\ttfamily},
+tp/.style={ep,draw=main,fill=main!6},link/.style={-{Stealth[length=1.8mm]},draw=structurecolor,thick}]
+\node[text=structurecolor] at (23,0) {相对目标 \texttt{status}};
+\node[text=structurecolor] at (76,0) {绝对目标 \texttt{/status}};
+\draw[structurecolor!25] (50,.25)--(50,-2.15);
+\foreach \y/\t in {-.65/a,-1.75/b}{
+\node[ep] (x\t) at (10,\y) {/team\_\t/source};
+\node[tp] (y\t) at (36,\y) {/team\_\t/status};
+\node[ep] (z\t) at (63,\y) {/team\_\t/source};
+\draw[link] (x\t)--(y\t);}
+\node[ep,draw=second,fill=second!6] (shared) at (90,-1.20) {/status};
+\draw[link] (za.east)--(shared.west);
+\draw[link] (zb.east)--(shared.west);
+\end{tikzpicture}
+\caption{两组发布节点重映射同一个相对名称时，目标写法决定数据去向}\label{fig:06-02-route}
+\end{figure}
+
+图~\ref{fig:06-02-route} 左侧两条箭头分别指向两个话题，右侧两条箭头指向同一个话题。箭头表示发布关系。重映射在节点创建通信端点时生效，不会额外启动一个转发节点，也不会保留原话题再复制一份消息。
+
+\keypoint{（3）检查另一端}\quad 终端 A 的规则只作用于该发布节点。若订阅端仍监听 \code{/team_a/chatter}，就收不到消息。在终端 B 启动订阅端，指定相同的命名空间和重映射规则。
+\begin{BookPanel}{终端 B\quad 启动甲组订阅节点}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 run demo_nodes_cpp listener --ros-args \
+  -r __ns:=/team_a -r __node:=monitor -r chatter:=status
+\end{lstlisting}
+\end{BookPanel}
+发布端和订阅端应当在 \mbox{\code{/team_a/status}} 上通信。试完后在两端按 \code{Ctrl+C}，以免旧进程干扰后面的端点计数。
+
+\keypoint{如何核对规则？}\quad 可以在纸上分两列写下发布端和订阅端最终使用的话题全名。两列不同，先核对命名空间和重映射方向。两列相同却收不到数据，再检查发现范围、消息类型、QoS 及发布端是否正在发送。
+
+\begin{example}[绝对名称的匹配]
+乙组节点位于 \code{/team_b}，程序订阅的是绝对名称 \code{/state}。加上 \mbox{\code{-r state:=status}} 能否让它订阅 \code{/team_b/status}？
+
+\end{example}
+\begin{solution}
+规则左侧展开为 \code{/team_b/state}，与程序中的 \code{/state} 不匹配。应写成 \code{-r /state:=status}。左侧匹配原来的绝对名称，右侧由乙组的命名空间补全。
+\end{solution}
+
+\ifdefined\ReviewMode\ifdefstring{\ReviewMode}{section}{\clearpage}{}\fi
+
+\subsection{用同一个 Launch 文件启动两组节点}
+
+刚才启动一组节点需要两条命令。现在用一个启动文件复用 ROS~2 示例包 \code{demo_nodes_cpp} 的 \href{https://github.com/ros2/demos/blob/lyrical/demo_nodes_cpp/src/topics/talker.cpp}{\texttt{talker}} 和 \href{https://github.com/ros2/demos/blob/lyrical/demo_nodes_cpp/src/topics/listener.cpp}{\texttt{listener}} 模拟状态发布与接收。练习只传送示例字符串，不连接挖掘机，也不需要设备接口包。
+
+\keypoint{（1）编写启动文件}\quad 在空目录下将以下代码保存为 \code{teams.launch.py}。本例通过文件路径启动，无需创建和构建新的功能包。
+
+\begin{BookPanel}{Python\quad 启动两组发布节点与订阅节点}{teams.launch.py}
+\begin{lstlisting}[style=bookSource]
+from launch import LaunchDescription
+from launch_ros.actions import Node
+
+
+def generate_launch_description():
+    target = 'status'
+    nodes = []
+    for team in ('team_a', 'team_b'):
+        for program, name in [('talker', 'source'), ('listener', 'monitor')]:
+            nodes.append(Node(
+                package='demo_nodes_cpp',
+                executable=program,
+                namespace='/' + team,
+                name=name,
+                remappings=[('chatter', target)],
+                output='screen',
+            ))
+    return LaunchDescription(nodes)
+\end{lstlisting}
+\end{BookPanel}
+
+
+\keypoint{导入与入口}\quad \code{LaunchDescription} 保存启动动作，\code{Node} 描述如何启动一个节点。Launch 加载文件时调用 \code{generate_launch_description()}，由它返回四个启动动作。
+
+\keypoint{按组配置}\quad 外层循环确定组名，内层循环分别建立发布节点和订阅节点。每组两个节点使用相同的 \code{namespace} 和 \code{remappings}。元组中先写原名，再写目标名。以乙组为例，\code{team} 取值为 \code{team_b} 时，两个节点分别是 \mbox{\code{/team_b/source}} 和 \mbox{\code{/team_b/monitor}}。它们把 \code{chatter} 重映射为 \code{status}，最终通过 \mbox{\code{/team_b/status}} 通信。
+
+\keypoint{（2）启动}\quad 在终端 A 中进入文件所在目录，执行下列命令。保持 A 运行，用 B 检查通信关系。
+\begin{BookPanel}{终端 A\quad 启动两组节点}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 launch ./teams.launch.py
+\end{lstlisting}
+\end{BookPanel}
+
+\ifdefined\ReviewMode\ifdefstring{\ReviewMode}{section}{\clearpage}{}\fi
+
+\subsection{课堂练习\quad 用端点信息验证组间隔离}
+
+\lab 只统计两组的状态话题，忽略 \code{/rosout} 和 \code{/parameter_events} 等系统话题。计数时不要另开 \code{topic echo} 或 \code{topic hz}，它们也会创建订阅端。
+
+\keypoint{（1）检查正常分组}\quad 等待四个节点启动，在 B 中依次执行下列命令。
+\begin{BookPanel}{终端 B\quad 检查两组话题的端点}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 node list
+ros2 topic list -t
+ros2 node info /team_a/monitor
+ros2 topic info -v /team_a/status
+ros2 topic info -v /team_b/status
+\end{lstlisting}
+\end{BookPanel}
+
+在 \code{node info} 的 \code{Subscribers} 下找出甲组监测节点的订阅话题。再看 \code{topic info -v} 中每个端点的 \code{Node name} 和 \code{Node namespace}。甲组话题的关键信息应与下面的摘录一致。
+\begin{BookPanel}{输出摘录\quad 甲组状态话题的端点}{/team\_a/status}
+\begin{lstlisting}[style=bookOutput]
+Publisher count: 1
+Node name: source
+Node namespace: /team_a
+Subscription count: 1
+Node name: monitor
+Node namespace: /team_a
+\end{lstlisting}
+\end{BookPanel}
+
+\keypoint{（2）只加一个斜杠}\quad 在 A 按 \code{Ctrl+C}。等 B 中的 \code{ros2 node list} 不再显示这四个节点后，将启动文件中的 \code{target = 'status'} 改为 \code{target = '/status'}，保存并在 A 重新执行原启动命令。在 B 再次查询。
+\begin{BookPanel}{终端 B\quad 检查共享话题的端点}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 node list
+ros2 node info /team_a/monitor
+ros2 topic info -v /status
+\end{lstlisting}
+\end{BookPanel}
+
+\begin{table}[htbp]
+\centering\small
+\caption{四个示例节点稳定运行且无额外端点时的预期结果}\label{tab:06-02-test}
+\begin{tabularx}{\linewidth}{@{}lllY@{}}
+\toprule
+目标写法 & 被查询的话题 & 发布数 / 订阅数 & 端点所属命名空间\\
+\midrule
+\code{status} & \code{/team_a/status} & 1 / 1 & 仅 \code{/team_a}\\
+\code{status} & \code{/team_b/status} & 1 / 1 & 仅 \code{/team_b}\\
+\code{/status} & \code{/status} & 2 / 2 & 同时出现 \code{/team_a} 和 \code{/team_b}\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\keypoint{为什么节点列表没有变？}\quad 改变话题目标不会改变节点全名。现在两组共用一个话题，消息类型相同且 QoS 兼容，每个订阅端都能匹配两个发布端。
+
+\keypoint{（3）恢复并复核}\quad 在 A 按 \code{Ctrl+C}，恢复相对名称后重启。对照表~\ref{tab:06-02-test} 前两行，确认各话题只有本组的一对端点。最后在 A 按 \code{Ctrl+C} 退出。
+
+\ifdefined\ReviewMode\ifdefstring{\ReviewMode}{section}{\clearpage}{}\fi
+
+\subsection{从分组练习迁移到 Joule 0 状态监测}
+
+\keypoint{（1）找出程序中固定的绝对名称}\quad 回到开头的动臂角度问题。在 \code{jlrobot-ros2} 提交 \code{de95a50} 中，\code{jlrobot_interfaces/contract.py} 将 \code{STATE_TOPIC} 定义为 \code{/jlrobot/lan/robot/state}。若两个监测节点都用这个常量订阅状态，即使它们分别位于 \code{/team_a} 和 \code{/team_b}，订阅的话题仍然相同。
+
+假设两台设备的状态已经进入同一通信域，并由两个发布端发往这个相同的绝对话题。此时若只把甲组监测节点的订阅改到 \code{/team_a/state}，会发生什么？
+
+\begin{table}[htbp]
+\centering\small
+\caption{两台设备处于同一通信域时，三种状态话题配置的效果}\label{tab:06-02-device}
+\begin{tabularx}{\linewidth}{@{}L{.26\linewidth}Y Y@{}}
+\toprule
+配置 & 甲组监测节点的订阅目标 & 预期结果\\
+\midrule
+只改监测节点的命名空间 & \code{/jlrobot/lan/robot/state} & 仍可能收到两台设备的消息。\\
+只改甲组订阅端的话题 & \code{/team_a/state} & 若无人向新话题发布，收不到消息。\\
+两路数据在汇合前已分开，各组收发两端使用相同的组内话题 & \code{/team_a/state} & 若该话题只有甲组的状态源，监测节点只接收甲组数据。\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\keypoint{（2）在数据汇合前区分来源}\quad 重映射按名称匹配，不读取消息内容。若两个发布端已经共用一个话题，给订阅端换名无法从中选出一台设备。可在部署时让两套设备使用不同的通信域，或在各自独立的数据入口将状态分别发布到两个组内话题。具体选择取决于设备及桥接程序支持的配置。
+
+若甲组已有独立的 \code{/team_a/state} 发布端，且监测程序确实使用前述绝对名称，可在该监测节点的 Launch 配置中采用下列参数。将以下两行放在 \code{Node(...)} 的参数列表内。
+\begin{BookPanel}{Python\quad 将设备状态订阅重映射到甲组话题}{Node}
+\begin{lstlisting}[style=bookSource]
+namespace='/team_a',
+remappings=[('/jlrobot/lan/robot/state', 'state')],
+\end{lstlisting}
+\end{BookPanel}
+
+\keypoint{（3）核实设备身份}\quad 先检查目标话题的发布端、消息类型和 QoS，再把 \code{RobotState} 中的 \mbox{\code{session.robot_id}} 与分配给本组的设备标识核对。若标识交替出现，暂停使用这路读数，查明各发布端的来源。即使只看到一个发布端，也要核对它连接的是哪台设备。
+
+\begin{safetybox}[状态监测与控制权限]
+本节只讨论状态读取。状态话题改名不会同步改变动作话题和控制服务，也不授予控制权。不得通过发送运动指令来试探话题究竟连到哪台设备。
+\end{safetybox}
+
+\keypoint{本节小结}\quad 先根据节点上下文展开名称，再应用重映射规则，最后检查实际端点。话题全名和发布者来源都要检查。下一节用 \code{rqt_graph} 查看节点与话题之间的连接。
+
+\keypoint{思考与练习}\quad （1）若把启动文件中的 \code{target} 改成 \code{~/status}，同一组内的 \code{source} 和 \code{monitor} 能否直接通信？写出甲组两个话题全名。
+
+（2）甲组话题的发布数和订阅数均为 1，却显示乙组数据。请提出两种可能原因，并说明分别怎样核实。
