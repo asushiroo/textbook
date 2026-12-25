@@ -1,27 +1,28 @@
 # Joule 0 ROS 2 接口契约（对齐总纲附录 C）
 
-> 说明：本文件维护 Joule 0 真实设备与配套教学功能包的 ROS 2 接口清单。以下带 `[草稿假设]` 的条目提取自第 5、6 章教学配套包（`joule0_description`、`joule0_bringup`），待实机接口手册核验后逐项转为 `[已核验]` 或修正。
+> 说明：本文件维护 Joule 0 真实设备与配套教学功能包的 ROS 2 接口清单。`[第5章约定]` 表示 2026-12-25 经用户确认、与第 5.1–5.3 节及 `joule0_description` 一致的命名口径；`[草稿假设]` 的条目来自早期第 5、6 章教学配套包，待实机接口手册核验后逐项转为 `[已核验]` 或修正。
 
 ## 1. 坐标系与关节命名约定
 
 | 名称 | 语义 | 类型 | 单位 | 状态 |
 |---|---|---|---|---|
-| `sandpit_frame` | 矿山沙盘全局参考坐标系 | TF Frame | `m` / `rad` | `[草稿假设]` |
-| `base_footprint` | 底盘地面投影坐标系（REP-105） | TF Frame | `m` / `rad` | `[草稿假设]` |
-| `base_link` | 挖掘机履带底盘主体坐标系 | TF Frame | `m` / `rad` | `[草稿假设]` |
-| `turret_link` / `turret_joint` | 回转平台连杆 / 旋转关节（绕 $+Z$） | Link / Joint | `rad`, `rad/s` | `[草稿假设]` |
-| `boom_link` / `boom_joint` | 动臂连杆 / 旋转关节（绕 $+Y$） | Link / Joint | `rad`, `rad/s` | `[草稿假设]` |
-| `arm_link` / `arm_joint` | 斗杆连杆 / 旋转关节（绕 $+Y$） | Link / Joint | `rad`, `rad/s` | `[草稿假设]` |
-| `bucket_link` / `bucket_joint` | 铲斗连杆 / 旋转关节（绕 $+Y$） | Link / Joint | `rad`, `rad/s` | `[草稿假设]` |
-| `bucket_tip` | 铲斗齿尖末端参考系 | TF Frame | `m` | `[草稿假设]` |
+| `world` | 全局/实验台参考坐标系；本章 TF 树的固定根（5.2 节发布 `world`$\to$`base_link`） | TF Frame | `m` / `rad` | `[第5章约定]` |
+| `base_link` | 挖掘机履带底盘主体坐标系；5.3 节 URDF 的根 link | TF Frame | `m` / `rad` | `[第5章约定]` |
+| `turret_link` / `turret` | 回转平台连杆 / 旋转关节（绕 $+Z$） | Link / Joint | `rad`, `rad/s` | `[第5章约定]` |
+| `boom_link` / `boom` | 动臂连杆 / 旋转关节（绕 $+Y$） | Link / Joint | `rad`, `rad/s` | `[第5章约定]` |
+| `arm_link` / `arm` | 斗杆连杆 / 旋转关节（绕 $+Y$） | Link / Joint | `rad`, `rad/s` | `[第5章约定]` |
+| `bucket_link` / `bucket` | 铲斗连杆 / 旋转关节（绕 $+Y$） | Link / Joint | `rad`, `rad/s` | `[第5章约定]` |
+| `ee_site` | 铲斗末端工具参考系；经 fixed 关节挂在 `bucket_link` 下 | TF Frame | `m` | `[第5章约定]` |
 | `camera_link` / `camera_color_optical_frame` | 机载相机机身系 / 光学系（REP-103） | TF Frame | `m` | `[草稿假设]` |
+
+> 关节状态消息中的关节名与 URDF 的 joint 名均为 `turret`、`boom`、`arm`、`bucket`（不带 `_joint` 后缀）；link 名为对应的 `*_link`，末端固定工具点为 `ee_site`。第 5 章采用 `base_link` 作为 URDF 根，不另设 `base_footprint`；本表停用旧草稿的 `sandpit_frame`、`*_joint`、`bucket_tip` 命名。
 
 ## 2. 话题（Topics）清单
 
 | 话题名 | 消息类型 | 方向 / 说明 | 频率 / QoS | 状态 |
 |---|---|---|---|---|
 | `/joule0/raw_joint_states` | `sensor_msgs/msg/JointState` | 真机原始关节状态（经适配节点转为标准弧度与方向） | `[待确认]` | `[草稿假设]` |
-| `/joint_states` | `sensor_msgs/msg/JointState` | 标准关节状态（供 `robot_state_publisher` 订阅） | `>= 20 Hz` | `[草稿假设]` |
+| `/joint_states` | `sensor_msgs/msg/JointState` | 标准关节状态（供 `robot_state_publisher` 订阅）；3.2 节教学监测节点默认 5 Hz | 教学模拟 5 Hz；真机频率 `[待确认]` | `[第5章约定]` |
 | `cmd/auto` / `cmd/teleop` / `cmd/override` | `sensor_msgs/msg/JointState` | 第 6 章仲裁器三路优先级速度输入 | `[草稿假设]` | `[草稿假设]` |
 | `cmd/safe_joint_vel` | `sensor_msgs/msg/JointState` | 经安全门限幅与急停保护后的执行输出（重映射至真机） | `20 Hz` | `[草稿假设]` |
 | `safety/heartbeat` | `[待确认]` | 操作台存活心跳信号 | `10 Hz` | `[草稿假设]` |

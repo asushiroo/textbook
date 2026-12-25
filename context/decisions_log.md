@@ -2,6 +2,13 @@
 
 > 按时间倒序记录经用户拍板的架构、协作、风格与内容决策，确保不同时间段的 Agent 与协作者口径一致。
 
+## 2026-12-25 — 第 5 章剩余内容合入与命名口径统一
+
+1. **软件环境基准**：按用户确认，第一册第 5.1—5.3 节以 `Ubuntu 26.04 LTS + ROS 2 Lyrical Luth` 编写；同步更新 `context/software_env.md`，旧草稿中的 Ubuntu 24.04 + Jazzy 表述作废。机载计算单元为香橙派（Orange Pi），具体型号与算力参数仍需补测。
+2. **第 5 章 TF/URDF 命名**：全局参考系为 `world`，底盘根为 `base_link`；link 名为 `turret_link`、`boom_link`、`arm_link`、`bucket_link`，末端固定工具参考系为 `ee_site`；URDF joint 名与 `JointState.name` 一致，采用不带后缀的 `turret`、`boom`、`arm`、`bucket`。早期草稿中的 `sandpit_frame`、`base_footprint`、`*_joint`、`bucket_tip` 在第 5 章停用。
+3. **3.2 节教学状态节点**：`joule0_monitor` 的监测节点默认以 5 Hz 发布 `/joint_states`，其 `JointState.name` 顺序为 `turret`、`boom`、`arm`、`bucket`；5.4 节的 `robot_state_publisher` 直接使用同名关节。
+4. **第 5 章内容合入**：将 5.1—5.3 节从协作分支合入 `chapter05`，与 5.4、5.5 合并为完整章节；章首统一为场景导入加四条学习目标，代码块统一为 `BookPanel`，定义使用双花括号，表格改为相对列宽，5.1—5.5 的 FAQ、章末习题和答案提示统一收束到 `chapter05/outro.tex`。
+
 ## 2026-12-25 — 代码框与全套模板样式统一（提案 v1.0 + 第五章基准）
 
 1. **代码框统一样式接入**：采纳《ROS 2 系列教材 · 代码框样式提案 v1.0》，将 `common/latex/codebox.tex`（`BookPanel` + `bookCommand` / `bookOutput` / `bookSource`）纳入仓库并在 `common/latex/book-style.tex` 末尾统一加载；取消旧版英文 `Listing` 标题栏与分散配色。
