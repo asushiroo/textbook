@@ -15,7 +15,7 @@
 
   \item \textbf{语义角零位偏置放在 URDF 还是适配层？}
 
-  只能放在一处：要么在 URDF 的 joint \code{origin} 中吸收，要么在关节状态适配层换算，不能两处同时叠加。切换 \code{k5901_v1}/\code{k5901_v2} 坐标方案后，应重新核对零位、限位和旧数据。
+  只能放在一处：要么在 URDF 的 joint \code{origin} 中吸收，要么在关节状态适配层换算，不能两处同时叠加。
 
 \item \textbf{RViz2 里的模型还能跟着滑块动，接上真机后设备不动，第一步查什么？}
 
@@ -37,7 +37,7 @@
 \begin{chapterproblems}
   \item \textbf{【5.1】} 设 $q_{\mathrm{turret}}=90^\circ$，$q_{\mathrm{boom}}=-30^\circ$，忽略平移与零位偏置。取动臂坐标系中的点 $(0.60,0,0)^{\top}\,\mathrm m$，求它在底盘坐标系中的位置。
   \item \textbf{【5.1】} 转台绕 $+z$ 转过 $60^\circ$。按 ROS 2 的字段顺序 \texttt{(x,y,z,w)} 写出对应的四元数；并写出它绕 $+z$ 的旋转矩阵。
-  \item \textbf{【5.1】} K5901 的语义角公式为 $q_{\mathrm{arm}}=\operatorname{pitch}(\text{动臂}\to\text{斗杆})+90^\circ$。某同学又在这个结果上统一加了 $10.50^\circ$，声称是为了“切换到 v1 坐标”。请指出至少两处错误。
+  \item \textbf{【5.1】} 旋转矩阵 ${}^A_B\mathbf R$ 必须满足哪两个条件？为什么满足这两个条件后，行列式就等于 $+1$？
   \item \textbf{【5.2】} 在代码里写出查询“\texttt{turret\_link} 在 \texttt{world} 中的位姿”的 \texttt{lookup\_transform} 调用（参数填具体字符串）；再用 \texttt{tf2\_echo} 写出等价的命令行。
   \item \textbf{【5.2】} \texttt{world}$\to$\texttt{base\_link} 是常量。为什么用 \texttt{StaticTransformBroadcaster} 发布，而不用 10 Hz 定时器反复调用 \texttt{TransformBroadcaster}？请从时间语义和晚到监听者两方面回答。
   \item \textbf{【5.2】} 学生把 \texttt{header.frame\_id} 写成 \texttt{turret\_link}、把 \texttt{child\_frame\_id} 写成 \texttt{base\_link}，其余平移和四元数照抄原先的 \texttt{base\_link}$\to$\texttt{turret\_link} 消息。这条消息表示的位姿是否正确？能否直接用于查询 \texttt{turret\_link} 在 \texttt{base\_link} 中的位姿？
@@ -55,7 +55,7 @@
 \begin{answerhints}
   \item ${}^{\mathrm{base}}\mathbf p=\mathbf R_z(90^\circ)\mathbf R_y(-30^\circ)(0.60,0,0)^{\top}\approx(0,0.51962,0.30000)^{\top}\,\mathrm m$。
   \item $q=(0,0,\sin30^\circ,\cos30^\circ)=(0,0,0.5,0.86603)$；旋转矩阵为 $\mathbf R_z(60^\circ)$。
-  \item $10.50^\circ$ 是动臂 body 坐标在两套方案间的旋转量，不是“加到所有语义角上的统一修正”；斗杆的相对角已由“动臂→斗杆”的俯仰加它自己的 $90^\circ$ 偏置确定，不能再叠加动臂的偏置，否则会重复计算。切换方案应使用平台提供的成组语义角定义并重新核对，而不是给旧角度直接加常数。
+  \item 满足正交性 $( {}^A_B\mathbf R)^{\top}{}^A_B\mathbf R=\mathbf I$ 与右手性 $\det({}^A_B\mathbf R)=+1$；正交矩阵的行列式只能为 $\pm1$，后者排除镜像反射。
   \item \texttt{buffer.lookup\_transform("world", "turret\_link", Time())}；命令行 \texttt{ros2 run tf2\_ros tf2\_echo turret\_link world}。
   \item 静态变换不随时间改变，用 \texttt{/tf\_static} 的持久化机制发一次即可；高频重发既浪费带宽，也在语义上把常量误当作动态量。持久化使晚到的监听者也能收到，不需要等在广播之前启动。
   \item 不正确。消息的 \texttt{header.frame\_id} 是父、\texttt{child\_frame\_id} 是子；按这种写法，数据被解释为 \texttt{base\_link} 在 \texttt{turret\_link} 中的位姿，即反向变换。要查询 \texttt{turret\_link} 在 \texttt{base\_link} 中，应把父子改回来（或在数学上正确求逆），不能只改名字而沿用原数值。
