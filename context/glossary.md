@@ -39,6 +39,12 @@
 | Callback Group | 回调组 | 互斥回调组 / 可重入回调组 |
 | Lifecycle Node | 生命周期节点 | — |
 | QoS (Quality of Service) | 服务质量策略 | 保留英文缩写 `QoS` |
+| DDS (Data Distribution Service) | 数据分发服务 | ROS 2 底层发布/订阅通信中间件标准 |
+| RMW (ROS Middleware Interface) | ROS 中间件接口 | 通过 `RMW_IMPLEMENTATION` 选择具体 DDS 实现 |
+| `ROS_DOMAIN_ID` | ROS 2 域号 | DDS 创建参与者时读取，用于端口段和发现范围隔离 |
+| SPDP (Simple Participant Discovery Protocol) | 简单参与者发现协议 | 负责发现网络中的 DDS 参与者 |
+| SEDP (Simple Endpoint Discovery Protocol) | 简单端点发现协议 | 负责交换话题、类型与 QoS 等端点信息 |
+| Fast DDS / CycloneDDS | 两种常见 DDS 实现 | 对应 RMW 分别为 `rmw_fastrtps_cpp`、`rmw_cyclonedds_cpp` |
 | Behavior Tree (BT) | 行为树 | — |
 | Residual RL | 残差强化学习 | 第二册规则基线叠加学习残差 |
 | Safety Filter | 安全护栏 | 第三册策略级安全过滤 |
