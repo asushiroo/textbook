@@ -1,0 +1,176 @@
+% 示例依据：桑欣《ROS 2 机器人开发：从入门到实践》第 3 章，书页 63–66。
+\section{节点模型与计算图设计原则}
+\label{sec:03-01}
+
+在终端里启动一次海龟模拟器，屏幕上就会出现一只静止的小海龟。此时还没有人给它发速度指令，我们能读到它的位置吗？如果读完一条消息就关闭终端，模拟窗口又会怎样？这两个问题可以帮我们分清一个程序在运行时承担的几种职责。
+
+\subsection{从一个运行中的节点开始}
+
+本节沿用桑欣《ROS 2 机器人开发：从入门到实践》第 3 章的海龟模拟器示例。准备三个终端，在每个终端加载同一套 ROS 2 环境，确认域号相同。下面以已安装 \code{turtlesim} 的 ROS 2 Jazzy 桌面环境为例。实验开始前先关闭其他海龟模拟器和键盘控制程序。
+
+\begin{BookPanel}{终端 A\quad 启动海龟模拟器}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 run turtlesim turtlesim_node
+\end{lstlisting}
+\end{BookPanel}
+这里的 \code{turtlesim} 是功能包名，\code{turtlesim_node} 是包中安装的可执行程序名。保持窗口打开，在终端 B 查找它启动的节点。
+
+\begin{BookPanel}{终端 B\quad 查询节点及其接口}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 node list
+ros2 node info /turtlesim
+\end{lstlisting}
+\end{BookPanel}
+第一条命令列出当前能发现的节点。第二条命令使用其中的节点全名，下面只摘出与运动有关的接口。
+
+\begin{BookPanel}{预期输出\quad 模拟器的输入和输出}{ros2 node info}
+\begin{lstlisting}[style=bookOutput]
+/turtlesim
+  Subscribers:
+    /turtle1/cmd_vel: geometry_msgs/msg/Twist
+  Publishers:
+    /turtle1/pose: turtlesim/msg/Pose
+\end{lstlisting}
+\end{BookPanel}
+在 ROS 2 Lyrical 虚拟机上运行同一命令，位姿类型显示为 \code{turtlesim_msgs/msg/Pose}，比上面 Jazzy 示例中的包名多了 \code{_msgs}。两者的话题名都是 \code{/turtle1/pose}。后面的 \code{ros2 topic echo} 命令会自动识别类型，手动指定类型时请以本机查询结果为准。
+
+从模拟器的角度看，速度指令要从外部读入，所以出现在 \code{Subscribers} 下。位姿由模拟器计算并发出，所以列在 \code{Publishers} 下。一个节点可以在不同话题上同时承担这两种角色。
+
+\begin{definition}{节点与计算图}{03-01-graph}
+节点（Node）是 ROS 2 中有名称、通过接口与其他运行单元交互的逻辑单元。节点及其通信关系构成计算图（Computation Graph）。在只讨论话题时，可以把节点画成顶点，用带有话题名和消息类型的有向连接表示消息从发布端流向订阅端。
+\end{definition}
+
+操作系统调度进程中的线程，ROS 2 则通过节点组织通信。一个进程可以容纳多个节点，同一个可执行程序也可以启动多次。因此，看到一个节点名，不能据此断定系统中只有一个进程。
+
+\begin{table}[htbp]
+\centering
+\caption{从安装文件到运行实例的四种检查}
+\label{tab:03-01-objects}
+\begin{tabularx}{\linewidth}{L{.16\linewidth}L{.40\linewidth}Y}
+\toprule
+对象 & 检查方法 & 能回答的问题 \\
+\midrule
+功能包 & \code{ros2 pkg prefix turtlesim} & 当前环境从哪里找到这个包？\\
+可执行程序 & \code{ros2 pkg executables turtlesim} & 这个包提供哪些启动入口？\\
+进程 & \code{pgrep -af turtlesim_node} & 本机有哪些匹配的进程和启动参数？\\
+节点 & \code{ros2 node info /turtlesim} & 该节点有哪些通信接口？\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{沿消息流向画出计算图}
+
+先回答开头的第一个问题。保持终端 A 运行，在 B 中读取一条位姿。选项 \code{--once} 让订阅程序在收到第一条消息后退出。
+
+\begin{BookPanel}{终端 B\quad 读取一次位姿}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic echo /turtle1/pose --once
+\end{lstlisting}
+\end{BookPanel}
+如果海龟还停在初始位置，可以看到类似下面的数值。这里将坐标保留到小数点后两位。
+
+\begin{BookPanel}{示例输出\quad 初始位姿}{Pose}
+\begin{lstlisting}[style=bookOutput]
+x: 5.54
+y: 5.54
+theta: 0.0
+linear_velocity: 0.0
+angular_velocity: 0.0
+\end{lstlisting}
+\end{BookPanel}
+前两项是平面坐标，\code{theta} 是朝向角，后两项是线速度和角速度。即使速度为零，模拟器仍在发布位姿。B 退出后，A 中的窗口也仍然存在。读数程序和模拟器可以独立启停。
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\small,role/.style={draw=structurecolor,rounded corners,align=center,minimum height=11mm,minimum width=23mm,fill=structurecolor!4}]
+\node[role] (p) at (-5,0) {终端 C\\速度发布};
+\node[role] (s) at (0,0) {终端 A\\模拟器};
+\node[role] (e) at (5,0) {终端 B\\位姿订阅};
+\draw[-{Stealth},thick,main] (p)--node[above,font=\scriptsize]{\texttt{/turtle1/cmd\_vel}}node[below]{Twist}(s);
+\draw[-{Stealth},thick,main] (s)--node[above,font=\scriptsize]{\texttt{/turtle1/pose}}node[below]{Pose}(e);
+\end{tikzpicture}
+\caption{同时运行速度发布、海龟模拟和位姿订阅时的消息流向}
+\label{fig:03-01-flow}
+\end{figure}
+
+图~\ref{fig:03-01-flow} 只画出本次实验关心的两条通路。左侧传递期望速度，右侧传递模拟器算出的位姿。两条通路都经过模拟器，却使用不同的消息类型。若要把轨迹保存到文件，可以给位姿话题增加一个订阅者。这样，即使记录程序退出，速度发布程序也无需重启。
+
+\subsection{从接口定义预测运动}
+
+让 B 持续显示位姿，这次去掉 \code{--once}。在发指令之前，先在 C 中确认速度话题的类型和字段。
+
+\begin{BookPanel}{终端 B\quad 保持位姿订阅}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic echo /turtle1/pose
+\end{lstlisting}
+\end{BookPanel}
+窗口静止时会连续出现相同的坐标。单凭坐标相同，无法断定订阅已经停止。
+
+\begin{BookPanel}{终端 C\quad 检查速度话题与消息结构}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic info /turtle1/cmd_vel -v
+ros2 interface show geometry_msgs/msg/Twist
+\end{lstlisting}
+\end{BookPanel}
+第一条命令应能找到模拟器的订阅端，注意查看节点名、消息类型和可靠性设置。第二条命令展开两个三维向量。海龟在平面内运动，沿自身前方的速度用 \code{linear.x} 表示，绕竖直轴的角速度用 \code{angular.z} 表示。
+
+\begin{BookPanel}{终端 C\quad 先前进，再原地转向}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic pub --once /turtle1/cmd_vel geometry_msgs/msg/Twist \
+  "{linear: {x: 1.0}}"
+ros2 topic pub --once /turtle1/cmd_vel geometry_msgs/msg/Twist \
+  "{angular: {z: 1.0}}"
+\end{lstlisting}
+\end{BookPanel}
+逐条执行，等海龟停止后再发第二条。初始朝向为零时，第一条使横坐标增大，纵坐标基本不变。第二条使朝向角增加，位置基本不变。两条指令都只发布一次，消息中省略的向量分量取零值。
+
+\begin{example}[转向后再次前进]
+如果海龟的朝向已经接近 $\pi/2$，再发一次相同的前进指令，哪个坐标变化更明显？
+\end{example}
+\begin{solution}
+设前进速度为 $v$，朝向为 $\theta$。平面速度分量分别是 $v\cos\theta$ 和 $v\sin\theta$。当 $\theta$ 接近 $\pi/2$ 时，纵坐标增幅更大。可先在 B 中读出实际朝向，再观察前进前后的坐标差。
+\end{solution}
+
+\subsection{通过端点的增减验证设计}
+
+在 C 中检查位姿话题。保持 A 不动，在 B 中按 Ctrl+C，等发现信息更新后，在 C 中重复相同的查询。最后在 B 中恢复连续订阅，再查一次。
+
+\begin{BookPanel}{终端 C\quad 观察端点数量}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic info /turtle1/pose
+\end{lstlisting}
+\end{BookPanel}
+\code{Publisher count} 统计发布端，\code{Subscription count} 统计订阅端。假定没有其他程序观察该话题，三次查询应符合表~\ref{tab:03-01-count}。
+
+\begin{table}[htbp]
+\centering
+\caption{位姿订阅程序启停前后的端点数量}
+\label{tab:03-01-count}
+\begin{tabularx}{\linewidth}{L{.24\linewidth}C{.12\linewidth}C{.12\linewidth}Y}
+\toprule
+B 的状态 & 发布端 & 订阅端 & 解释\\
+\midrule
+连续读取 & 1 & 1 & 模拟器发布，B 订阅\\
+退出后 & 1 & 0 & 模拟器仍在运行\\
+重新读取 & 1 & 1 & 新建的订阅端已被发现\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\keypoint{观察提示}\quad
+运行 \code{ros2 topic hz /turtle1/pose} 也会创建订阅端。如果读到的订阅端数量多了一个，先检查是否还开着测频终端。端点数反映查询时刻的连接情况，不能用来推断已经退出的程序曾经收到多少条消息。
+
+
+设计计算图时，先确定哪些任务需要独立启停，再标明数据的生产者和使用者，最后核对话题全名、消息类型和服务质量（QoS）。例如，根命名空间下的相对名 \code{turtle1/pose} 与绝对名 \code{/turtle1/pose} 指向同一话题。将订阅节点移入命名空间 \code{/demo} 后，前者会展开为 \code{/demo/turtle1/pose}。这时即使消息类型相同，连接也会断开。
+
+\begin{troubleshoottable}{海龟计算图的常见问题}{tab:03-01-troubleshoot}
+窗口打开却查不到节点 & 终端所用通信域不同 & \code{printenv ROS_DOMAIN_ID} & 统一域号后重启相关程序\\
+能看到节点却读不到位姿 & 话题名或类型不匹配 & \code{ros2 node info /turtlesim} & 用实际发布的话题全名和类型订阅\\
+速度发布端等待匹配 & 名称拼写或 QoS 有差异 & \code{ros2 topic info -v /turtle1/cmd_vel} & 对照订阅端名称、类型和可靠性\\
+\end{troubleshoottable}
+
+\keypoint{思考与练习}\quad 在 B 和 C 各启动一个连续位姿订阅，再关闭其中一个。先画出两次计算图，再核对订阅端数量。若改用一次性订阅，怎样证明程序确实收到过一条消息？
+
+\keypoint{参考思路}\quad 两个独立订阅端先后变为一个，发布端始终只有一个。一次性订阅要保留终端打印的完整消息和正常退出记录。若用 AI 工具辅助画图，可把两次查询结果交给它，逐条核查箭头方向，特别留意它是否把话题误画成节点。
+
+\keypoint{本节小结}\quad 节点负责具体任务，接口规定数据如何流动。我们已经能从终端观察到订阅程序的启动、收取消息和退出。下一节将用 \code{rclpy} 把这些行为组织到一个节点类中。
