@@ -1,0 +1,349 @@
+\section[服务质量策略（QoS）配置]{服务质量策略（QoS）配置：可靠性、持久性与失联感知（Liveliness）}
+\label{sec:04-02}
+\begingroup
+\tcbset{joule code panel/.append style={unbreakable}}
+
+第 4.1 节中，小海龟的位姿可以同时送到两个订阅者。现在把同一份位姿交给显示程序和轨迹记录程序。显示窗口里的小海龟走完了一圈，记录文件里却连一个点也没有。两个程序订阅的话题名相同，消息类型也相同，为什么一个能收到，另一个收不到？
+
+\subsection{同一个话题上的两个订阅者}
+
+先看两个程序各自需要什么。画面上的小海龟每走一步，显示程序就要更新位置。偶尔少画一个点，下一条位姿到来时，画面仍可继续更新。若要根据轨迹计算走过的路程，恰好漏掉拐弯处的几个点，用直线把两端连起来，算出的路程就会偏短。
+
+\begin{definition}{服务质量}{04-02-qos}
+服务质量（Quality of Service，QoS）是一组描述通信行为的策略。发布者声明自己能够提供的服务，订阅者提出接收消息所需的条件。ROS~2 分别检查每一对发布端与订阅端能否匹配。
+\end{definition}
+
+\paragraph{（1）可靠性决定丢失消息时怎样处理}
+采用尽力而为（\code{BEST_EFFORT}）时，发布者尽力发送消息，传输途中丢失的样本可能就此丢失。采用可靠传输（\code{RELIABLE}）时，通信中间件通过确认、重传等机制传递消息。重传需要时间。如果接收方最关心此刻的位置，等一条迟到的旧位姿也有代价。
+
+图~\ref{fig:04-02-match} 中，两个订阅者都想读同一条位姿。显示程序接受尽力而为，记录程序要求可靠传输。假设其他通信条件均已满足，沿两条连线分别判断，哪一条能送达消息？
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\small,box/.style={draw=structurecolor,rounded corners=3pt,fill=structurecolor!4,minimum width=3.8cm,minimum height=1.1cm,align=center}]
+\node[box] (pub) at (0,0) {位姿发布者\\\texttt{BEST\_EFFORT}};
+\node[box] (view) at (9,.92) {显示程序\\\texttt{BEST\_EFFORT}};
+\node[box] (record) at (9,-.92) {记录程序\\\texttt{RELIABLE}};
+\draw[->,>=stealth,thick,structurecolor] (pub.east) -- ++(.7,0) |- node[pos=.72,above]{匹配，接收位姿} (view.west);
+\draw[dashed,thick] (2.6,0) |- node[pos=.72,below]{不匹配} (6.58,-.92);
+\node at (6.8,-.92) {$\times$};
+\end{tikzpicture}
+\caption{同一发布者与两个订阅者分别匹配}
+\label{fig:04-02-match}
+\end{figure}
+
+显示程序允许少收几个点，发布者满足它的要求。记录程序要求在传输丢失时能够重传，而发布者没有提供这项保证。双方在建立通信时就无法匹配。即使实验中没有丢过一个包，记录文件仍会是空的。
+
+\paragraph{（2）按发布端提供、订阅端请求的方向读表}
+假如把发布端改成可靠传输，原来的显示程序还要跟着改吗？对可靠性而言，订阅端提出的是最低要求。发布端提供的可靠性达到或超过这个要求，两端在可靠性这一项上就能匹配。按这个规则，先定行，再看列。
+
+\begin{table}[H]
+\centering
+\caption{可靠性策略的匹配关系（其他条件相容）}
+\label{tab:04-02-reliable}
+\begin{tabularx}{\linewidth}{L{.30\linewidth}YY}
+\toprule
+发布端提供 & 订阅端请求尽力而为 & 订阅端请求可靠传输\\
+\midrule
+\code{BEST_EFFORT} & 匹配 & 不匹配\\
+\code{RELIABLE} & 匹配 & 匹配\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+沿表~\ref{tab:04-02-reliable} 的第二行看，两个订阅者都能匹配。显示程序仍可保留原来的设置。交换发布端与订阅端的策略，结果却可能改变。可靠性匹配有方向，不能只看两个选项是否相同。
+
+\subsection{晚加入的订阅者能读到什么}
+
+设想小海龟刚到达目标，记录程序把终点位姿发布一次，随后保持运行。过了半分钟，同学才打开显示窗口。即便双方都采用可靠传输，这个窗口能显示刚才的终点吗？
+
+\begin{definition}{持久性}{04-02-durability}
+持久性（Durability）规定后加入的订阅者能否取得匹配前发布的样本。易失（\code{VOLATILE}）订阅者只接收匹配后发布的新样本。若要取得先前的样本，发布端和订阅端都要选用瞬态本地（\code{TRANSIENT_LOCAL}），且发布端仍保留相应样本。
+\end{definition}
+
+\paragraph{（1）沿时间顺序看两次发布}
+从上往下读图~\ref{fig:04-02-history}。发布者先发出 $P_1$，随后甲、乙两个订阅者加入。甲请求瞬态本地，乙请求易失。等二者都完成匹配，发布者才发出 $P_2$。两次位姿的坐标可以完全相同，$P_1$ 和 $P_2$ 用来区分两次发布。
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,font=\small,arr/.style={->,>=stealth,thick,structurecolor}]
+\node at (0,0) {发布者（瞬态本地）};
+\node at (5.1,0) {甲（瞬态本地）};
+\node at (10.2,0) {乙（易失）};
+\draw[gray] (0,-.27)--(0,-4.05);
+\foreach \x in {5.1,10.2}{
+  \draw[gray,densely dashed] (\x,-.25)--(\x,-1.15);
+  \draw[gray] (\x,-1.15)--(\x,-4.05);
+  \fill[structurecolor] (\x,-1.15) circle(2pt);
+}
+\draw[arr] (0,-.38)--(1.1,-.38)--(1.1,-.84)--(0,-.84);
+\node[right] at (1.15,-.61) {保存 $P_1$};
+\node[fill=white] at (7.65,-1.15) {甲、乙加入并匹配};
+\draw[arr] (0,-1.85)--node[above]{补发缓存中的 $P_1$}(5.1,-1.85);
+\node[fill=white] at (10.2,-1.85) {尚未收到消息};
+\draw[gray,dotted] (-.9,-2.24)--(11.5,-2.24);
+\draw[arr] (0,-2.98)--node[above]{$P_2$}(5.1,-2.98);
+\draw[arr] (0,-3.48)--node[pos=.75,above]{同一次发布的 $P_2$}(10.2,-3.48);
+\node[below] at (0,-4.05) {缓存只剩 $P_2$};
+\node[below] at (5.1,-4.05) {累计收到 2 条};
+\node[below] at (10.2,-4.05) {累计收到 1 条};
+\end{tikzpicture}
+\caption{先发布、后订阅时两条位姿消息的传递顺序}
+\label{fig:04-02-history}
+\end{figure}
+
+\paragraph{（2）队列深度只有 1，为什么甲能收到两条}
+采用 \code{KEEP_LAST} 且深度为 1 时，发布者只保留最近一个样本。虚线上方，甲已经取走 $P_1$，接收计数加 1。虚线下方，$P_2$ 替换了缓存里的 $P_1$，甲的回调又执行了一次。替换缓存不会抹掉上一次接收的记录。深度限制的是同时保留的样本数，累计接收量统计的是到目前为止收到多少条。
+
+乙没有补收 $P_1$，却收到了 $P_2$，说明它与发布者已经匹配。若将发布者改成易失，甲仍要求瞬态本地，两端就无法匹配，甲连 $P_2$ 也收不到。
+
+\subsection{没有新位姿，发布者就失联了吗}
+
+先把“没有新消息”和“发布者失去存活性”分开。假设位姿转发节点每隔 $0.2$ 秒转发一条消息。监测程序连续 $0.6$ 秒没有收到消息，就打印一次数据超时提示。这个判断只需要知道上次接收消息的时刻。
+
+\begin{definition}{存活性与租期}{04-02-liveliness}
+存活性（Liveliness）用于判断发布者是否仍在规定时间内表明自己存活。这段允许的最长时间称为租期（Lease Duration）。租期届满仍未得到有效的存活声明时，订阅端可以通过存活性变化事件获知发布者状态的改变。
+\end{definition}
+
+\paragraph{（1）谁来表明发布者还在工作}
+在自动模式（\code{AUTOMATIC}）下，通信中间件自动维护存活性。某一路数据停止更新，节点仍可能保持存活。按话题手动声明（\code{MANUAL_BY_TOPIC}）时，发布者可以通过发布数据或调用 \code{assert_liveliness()} 表明自己仍然存活。单独调用这个方法不会给订阅者送去一条位姿。
+
+假设最后一条位姿刚刚送到，此后发布者每隔 $0.2$ 秒声明一次存活，却不再发送位姿。接收程序很快就会发现数据超时。只要相邻两次声明的间隔没有超过 1 秒的租期，存活性检查就不会报告失联。
+
+\paragraph{（2）两次报警分别从何时开始计时}
+图~\ref{fig:04-02-time} 取自一次 Jazzy 仿真实验。第 $2.06$ 秒起，发布者只声明存活。到第 $4.12$ 秒，程序进入静默阶段。读图时先看上方最后一次接收位姿的时刻，再看下方最后一次声明的时刻。
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x=1.82cm,y=1cm,font=\small]
+\draw[->,>=stealth] (0,0)--(6.85,0) node[right]{秒};
+\foreach \t in {0,1,2,3,4,5,6} {\draw (\t,0)--++(0,-.08) node[below]{\t};}
+\node[anchor=east] at (-.1,1.8) {位姿};
+\node[anchor=east] at (-.1,.65) {存活性};
+\foreach \y/\a/\b/\col in {1.8/0/1.86/structurecolor,1.8/1.86/6.17/gray,.65/0/4.91/structurecolor,.65/4.91/6.17/gray,1.8/6.17/6.6/structurecolor,.65/6.17/6.6/structurecolor}
+  \draw[line width=3pt,\col] (\a,\y)--(\b,\y);
+\foreach \x/\y in {1.86/1.8,2.50/1.8,3.91/.65,4.91/.65,6.17/1.8,6.17/.65}
+  {\fill[main] (\x,\y) circle(1.6pt);}
+\node[above left] at (1.86,1.8) {最后接收 1.86};
+\node[above right] at (2.50,1.8) {数据超时 2.50};
+\node[above] at (6.17,1.8) {恢复 6.17};
+\node[above left] at (3.91,.65) {最后声明 3.91};
+\node[above right] at (4.91,.65) {失联 4.91};
+\draw[densely dotted] (6.17,1.8)--(6.17,0);
+\draw[<->,>=stealth] (1.86,1.45)--(2.50,1.45) node[midway,below]{\footnotesize 0.64 s};
+\draw[<->,>=stealth] (3.91,.31)--(4.91,.31) node[midway,fill=white,inner sep=1pt]{\footnotesize 1.00 s};
+\draw[densely dotted] (4.91,.65)--(4.91,0);
+\end{tikzpicture}
+\caption{本次仿真中数据超时与存活性变化的时刻}
+\label{fig:04-02-time}
+\end{figure}
+
+\begin{example}[为什么两次报警相隔了两秒多]
+最后一条位姿在第 $1.86$ 秒收到，最后一次存活声明在第 $3.91$ 秒发出。程序在第 $2.50$ 秒报告数据超时，第 $4.91$ 秒报告失联。租期是否设置得比 1 秒长？
+\end{example}
+\begin{solution}
+两次提示相隔 $4.91-2.50=2.41$ 秒。要核对阈值和租期，应分别回到各自的计时起点：
+\[
+\begin{aligned}
+\text{最后接收至数据超时}\quad &2.50-1.86=0.64\,\mathrm{s},\\
+\text{最后声明至失去存活性}\quad &4.91-3.91=1.00\,\mathrm{s}.
+\end{aligned}
+\]
+租期仍为 1 秒。若从第 $4.12$ 秒的静默提示开始计算，就会少算最后一次声明之后已经过的 $0.21$ 秒。
+\end{solution}
+
+在第 $6.17$ 秒，发布者恢复发送。订阅端先后报告发布者重新存活、收到位姿。这两条记录在本次输出中显示为同一时刻，却分别来自存活性事件和消息回调。若只看到存活性恢复，还需要检查数据是否已经送达。
+
+如果发布者把一条旧位姿反复发送，接收计时器和存活性检查都可能正常。要判断采样是否推进，还需比较采样时间戳或序号。第 4.1 节用过的 \code{Pose} 没有这两个字段，这也是设计消息接口时需要考虑的问题。
+
+\subsection{从 Python 代码看策略配置与超时检测}
+
+打开 \code{ros2_ws} 下的 \code{src/qos_lab/experiment.py}。转发节点读取 \code{/turtle1/pose}，将位姿发到实验话题。监测节点订阅实验话题。这样，转发可以暂停，仿真器仍在工作。
+
+\paragraph{（1）从配置中找出改变的条件}
+下面依次列出三组实验的发布端配置。\code{R}、\code{D} 和 \code{L} 分别是可靠性、持久性和存活性策略类的简写。
+
+\begin{BookPanel}{Python\quad 三组实验的发布端配置（节选）}{experiment.py}
+\begin{lstlisting}[style=bookSource]
+QoSProfile(depth=1, reliability=offered)
+cache = QoSProfile(depth=1, reliability=R.RELIABLE,
+                   durability=D.TRANSIENT_LOCAL)
+qos = QoSProfile(depth=1, liveliness=L.MANUAL_BY_TOPIC,
+                 liveliness_lease_duration=Duration(seconds=1))
+\end{lstlisting}
+\end{BookPanel}
+
+第一组把 \code{offered} 依次设为 \code{R.BEST_EFFORT} 和 \code{R.RELIABLE}。第二组用 \code{cache} 给后来者保留一个样本。第三组在发布和订阅两端使用相同的 \code{qos}，租期设为 1 秒。接收程序还要独立检查数据是否按时到达。
+
+\paragraph{（2）停止发布时怎样维持存活}
+每轮约用 $0.2$ 秒。省略日志语句后，发布端的循环如下。
+
+\begin{BookPanel}{Python\quad 发布数据、单独声明和静默}{experiment.py}
+\begin{lstlisting}[style=bookSource]
+for i in range(36):
+    if i < 10 or i >= 30:
+        pub.publish(self.sample())
+    elif i < 20:
+        pub.assert_liveliness()
+    self.wait(0.2)
+\end{lstlisting}
+\end{BookPanel}
+
+当 $10\leq i<20$ 时，只声明存活。接下来 10 轮，两个分支都跳过，节点继续处理事件。到 $i=30$ 时恢复发布。若把上面代码的第 5 行换成 \code{pass}，租期将从最后一次发布起算。
+
+\paragraph{（3）没有新消息，谁来报告超时}
+收到位姿时，回调用单调时钟更新 \code{last_rx}，并把 \code{warned} 置为假。定时器独立检查接收间隔。
+
+\begin{BookPanel}{Python\quad 定时检查接收间隔（简化）}{experiment.py}
+\begin{lstlisting}[style=bookSource]
+def check():
+    nonlocal warned
+    if last_rx is not None and not warned and monotonic() - last_rx >= 0.6:
+        log('data timeout')
+        warned = True
+self.reader.create_timer(0.05, check)
+\end{lstlisting}
+\end{BookPanel}
+
+首次接收前不计时，报警后用 \code{warned} 避免重复提示。定时器每隔 $0.05$ 秒检查一次，因而超过 $0.6$ 秒阈值后可能要稍等才看到提示。失联则由存活性事件回调 \code{changed} 报告。
+
+\subsection{仿真实验：比较三组通信结果}
+
+\paragraph{（1）准备两端，确认位姿来源}
+在配套代码项目根目录 \code{ros2_ws} 打开两个 Bash 终端。本节使用 ROS~2 Jazzy，功能包位于 \code{src/qos_lab}。A 运行仿真器，B 运行实验程序。若第 4.1 节的仿真器还在同一通信域运行，直接沿用 A 即可。
+
+\begin{BookPanel}{终端 A、B\quad 为新终端加载环境}{Bash}
+\begin{lstlisting}[style=bookCommand]
+source /opt/ros/jazzy/setup.bash
+export ROS_DOMAIN_ID=51 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+unset ROS_STATIC_PEERS
+\end{lstlisting}
+\end{BookPanel}
+
+在 A 运行 \code{ros2 run turtlesim turtlesim_node}。小海龟停在原地就能完成实验。在 B 执行 \code{ros2 topic echo /turtle1/pose --once}，先确认能收到一条位姿。以下操作都在 B 中进行。
+
+\begin{BookPanel}{终端 B\quad 构建并加载功能包}{Bash}
+\begin{lstlisting}[style=bookCommand]
+colcon build --packages-select qos_lab \
+  --cmake-args -DPython3_EXECUTABLE=/usr/bin/python3
+source install/local_setup.bash
+\end{lstlisting}
+\end{BookPanel}
+
+本次构建的汇总行为 \code{Summary: 1 package finished [0.15s]}。构建耗时因机器和缓存而异。加载后用 \code{ros2 pkg executables qos_lab} 检查，看到 \code{qos_lab experiment} 即可。每组实验都在同一个进程中启动转发节点和监测节点，结束时自动退出。
+
+\paragraph{（2）比较两个订阅者的可靠性要求}
+根据表~\ref{tab:04-02-reliable} 预测哪一种组合不能通信，再运行第一组实验。
+
+\begin{BookPanel}{终端 B\quad 比较可靠性}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 run qos_lab experiment reliability
+\end{lstlisting}
+\end{BookPanel}
+
+第一行给出转发节点从仿真器读到的位置。后两行左边是发布端提供的策略，右边分别是两个订阅者的结果。
+
+\begin{BookPanel}{输出\quad 两轮可靠性试验}{终端}
+\begin{lstlisting}[style=bookOutput]
+input: x=5.544 y=5.544
+BEST_EFFORT: best_effort=received reliable=incompatible
+RELIABLE: best_effort=received reliable=received
+\end{lstlisting}
+\end{BookPanel}
+
+\code{incompatible} 来自订阅端的策略不兼容事件。程序能明确区分策略冲突和暂时没有收到数据。若连第一行坐标都没有，先用 \code{ros2 topic echo /turtle1/pose --once} 确认 A 是否在发布位姿，再核对两端通信域。
+
+\paragraph{（3）比较晚加入时收到的消息数}
+第二组实验只改变订阅端的持久性。转发节点先发布一次，再创建订阅者，等二者匹配后才发布第二次。
+
+\begin{BookPanel}{终端 B\quad 观察匹配前后两次发布的结果}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 run qos_lab experiment history
+\end{lstlisting}
+\end{BookPanel}
+
+对照图~\ref{fig:04-02-history}，第一行统计发布 $P_2$ 前的接收次数，第二行统计发布后的累计次数。以下省略相同的输入坐标行。
+
+\begin{BookPanel}{输出\quad 第二次发布前后的累计接收条数}{终端}
+\begin{lstlisting}[style=bookOutput]
+before: transient_local=1 volatile=0
+after:  transient_local=2 volatile=1
+\end{lstlisting}
+\end{BookPanel}
+
+用第二行减去第一行，两列的增量都是 1。两个订阅者都收到了第二条位姿，差别恰好是甲多收到的一条历史消息。
+
+\paragraph{（4）区分停发位姿与停止声明}
+第三组实验约需 7 秒。仿真器始终正常运行，只有转发节点依次停发数据、停止声明、恢复发布。请留意第一次出现超时提示时，存活发布者的数量有没有改变。
+
+\begin{BookPanel}{终端 B\quad 观察存活性变化}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 run qos_lab experiment lease
+\end{lstlisting}
+\end{BookPanel}
+
+以下是本次实测记录。运行时刻会有波动，请对照图~\ref{fig:04-02-time} 计算两个间隔。
+
+\begin{BookPanel}{输出\quad 停发、失联与恢复}{终端}
+\begin{lstlisting}[style=bookOutput]
+0.00 s  alive=1 not_alive=0
+0.00 s  pose received
+2.06 s  assert only
+2.50 s  data timeout (last rx=1.86 s)
+3.91 s  last assertion
+4.12 s  silent
+4.91 s  alive=0 not_alive=1
+6.17 s  resume
+6.17 s  alive=1 not_alive=0
+6.17 s  pose received
+\end{lstlisting}
+\end{BookPanel}
+
+\code{alive} 和 \code{not_alive} 分别统计当前存活和失去存活性的已匹配发布者。看到 \code{data timeout} 时，转发节点还在声明存活。到第 $4.91$ 秒，存活发布者数才从 1 变成 0。第 $6.17$ 秒再次收到位姿，说明数据传输也已恢复。
+
+\subsection{根据实验现象排查通信问题}
+
+\paragraph{（1）换一个位置再试（选做）}
+保持 A 运行，在 B 发送一次直行指令。等小海龟停稳，再运行任意一组实验。
+
+\begin{BookPanel}{终端 B\quad 改变位置后复查数据来源}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic pub --once /turtle1/cmd_vel geometry_msgs/msg/Twist \
+  '{linear: {x: 1.0}}'
+ros2 run qos_lab experiment reliability
+\end{lstlisting}
+\end{BookPanel}
+
+本次小海龟从窗口中央向右移动，第一行的横坐标由 $5.544$ 变为 $6.552$，后两行的匹配结果没有变化。完成后在 A 按 \code{Ctrl+C} 关闭仿真器。
+
+\paragraph{（2）从哪一条消息开始查}
+实验程序先接收仿真器的位姿，再用这条位姿做对照。若启动后约 5 秒仍未读到第一条位姿，程序会提示 \code{Timed out} 并退出。这时转发实验还没有开始。若已经打印出坐标，随后出现 \code{incompatible}，说明仿真器到转发节点这一段已经接通，应检查转发节点和订阅节点之间的策略。
+
+\begin{troubleshoottable}{从工作空间到订阅端逐步检查}{tab:04-02-check}
+找不到功能包 & 当前终端未加载工作空间 & \code{ros2 pkg prefix qos_lab} & 在工作空间根目录构建并加载环境\\
+没有坐标，随后超时 & 仿真器没有启动或通信域不同 & \code{ros2 topic info /turtle1/pose} & 确认 A 仍在运行，两端通信域相同\\
+第一轮仅有一端收到位姿 & 发布端提供的可靠性低于另一订阅者的要求 & \code{ros2 run qos_lab experiment reliability} & 对比第二轮，提高发布端可靠性或调整接收要求\\
+\end{troubleshoottable}
+\FloatBarrier
+
+\paragraph{（3）根据用途选择策略}
+表~\ref{tab:04-02-choice} 把三个问题放回同一个位姿话题。三种策略可以组合使用，选择时先说清楚接收程序需要什么。
+
+\begin{table}[H]
+\centering
+\caption{小海龟位姿应用中的 QoS 选择}
+\label{tab:04-02-choice}
+\begin{tabularx}{\linewidth}{L{.19\linewidth}L{.32\linewidth}Y}
+\toprule
+关注的策略 & 使用场景 & 选择依据\\
+\midrule
+可靠性 & 实时显示或记录轨迹 & 显示时可以容忍少量丢帧。记录要求重传时，两端都应支持可靠传输\\
+持久性 & 后打开的窗口读取终点 & 两端选瞬态本地，保存最近一条位姿。旧速度指令不宜在重新接入时重放\\
+存活性 & 监测位姿转发节点 & 按话题声明并设置租期，另用接收计时器检查数据是否持续到达\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{思考}
+如果转发节点停止发送位姿，却始终每隔 $0.2$ 秒声明一次存活，哪一条提示仍会出现，哪一条不会出现？若只看小海龟是否移动，能判断订阅端有没有收到消息吗？
+\endgroup
