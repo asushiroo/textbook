@@ -1,0 +1,267 @@
+\section{ROS 时间、仿真时间（\texorpdfstring{\texttt{/clock}}{/clock}）与多源时间戳同步}
+\label{sec:07-01}
+
+\subsection{一帧画面对应哪一个关节角}
+
+我们先做一次纸笔实验。假设有一台相机为齿尖压线的画面标了时间，关节编码器也为每次读数标了时间。两者共用一只钟。表~\ref{tab:07-01-arrival} 按记录器收到消息的先后排列，只列出压线前后的几条数据。先遮住“观测时刻”一栏，看你会给画面配哪一个角度。
+
+\begin{table}[htbp]
+\centering\small
+\caption{一段按记录时刻排列的教学数据（时间单位为 s）}
+\label{tab:07-01-arrival}
+\begin{tabularx}{.96\linewidth}{L{0.16\linewidth}C{0.15\linewidth}C{0.15\linewidth}Y}
+\toprule
+消息 & 观测时刻 & 记录时刻 & 内容\\
+\midrule
+关节状态 $A$ & 31.950 & 31.954 & 动臂角 $0.195\,\mathrm{rad}$\\
+帧标记 $F_1$ & 32.016 & 32.020 & 齿尖压线的画面标记\\
+帧标记 $F_2$ & 32.024 & 32.028 & 下一次画面标记\\
+关节状态 $B$ & 32.000 & 32.036 & 动臂角 $0.200\,\mathrm{rad}$\\
+关节状态 $C$ & 32.050 & 32.054 & 动臂角 $0.205\,\mathrm{rad}$\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+在记录器收到 $F_1$ 时，最近收到的关节状态是 $A$。揭开第二栏再看，$B$ 在压线前 $16\,\mathrm{ms}$ 就已经采到了，只是晚到了一步。如果程序每收到一帧图像就立刻取缓存中最后一个角度，它拿到的 $A$ 比画面早了 $66\,\mathrm{ms}$。两次选取相差 $0.005\,\mathrm{rad}$，约为 $0.29^\circ$。模型一个参数都没改，姿态已经变了。
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x=.098cm,y=1cm,font=\small]
+ \foreach \y/\s in {2/观测,0/记录}{
+   \node[left] at (-5,\y) {\s};
+   \draw[->,>=Stealth,structurecolor] (-4,\y)--(114,\y);
+ }
+ \foreach \u/\v/\k/\col in {0/4/A/structurecolor,50/86/B/second,66/70/F_1/main,74/78/F_2/main,100/104/C/structurecolor}{
+   \draw[->,>=Stealth,draw=\col,thick] (\u,1.94)--(\v,.06);
+   \fill[\col] (\u,2) circle (1.6pt) node[above=2pt] {$\k$};
+   \fill[\col] (\v,0) circle (1.6pt) node[below=2pt] {$\k$};
+ }
+ \node[second] at (30,1.3) {$B$ 晚到 $36\,\mathrm{ms}$};
+ \draw[second,thin] (46,1.3)--(62.5,1.3);
+ \node[below,font=\footnotesize] at (54,-.5) {两轴使用同一时间刻度，向右为时间增加方向};
+\end{tikzpicture}
+\caption{关节状态 $B$ 的传输与处理耗时较长，两条帧标记先于它到达}
+\label{fig:07-01-order}
+\end{figure}
+
+图~\ref{fig:07-01-order} 的两条轴使用同一个时间基准。上方的顺序回答“现场先发生了什么”，下方的顺序回答“记录程序先看到了什么”。离线分析时，可以把晚到的 $B$ 找回来。在线处理则需要决定能等多久，等待本身也会增加显示延迟。
+
+\subsection{沿着一条消息追查时间戳}
+
+\begin{boundarybox}[本节实验数据的来源]
+本节用 Python 3 生成两列采样时刻，比较不同的同步策略。关节角与帧标记用于演算，不代表 Joule~0 真机测量结果。ROS~2 命令以 Jazzy 为例。
+\end{boundarybox}
+
+下面是一段关节状态适配回调中的时间戳赋值代码。试着找一下，赋给输出消息的时间是从哪儿来的？
+
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{Python\quad 读取适配器时钟}{joule0\_state\_adapter.py}
+\begin{lstlisting}[style=bookSource]
+now = self.get_clock().now()
+out.header.stamp = now.to_msg()
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+
+第一行读适配节点自己的时钟，第二行把这个值写进输出。原消息即使带有编码器采样时间，经过这两行也不再保留在输出头里。因此，只录适配后的 \code{/joint_states} 就能重建模型的姿态序列，却未必能回答“曝光时编码器刚好读到多少”。需要研究采样同步时，应同时保留经核验的原始观测和适配输出，并写明各自的时间来源。
+
+关节状态消息 \code{sensor_msgs/msg/JointState} 使用一个 \code{header.stamp} 描述这一组关节的记录时刻。若四个关节实际轮流采样，还需要知道驱动怎样确定这一共同时间。将秒和纳秒合并时，先用整数做运算：
+\begin{equation}
+ t_{\mathrm{ns}}=10^9\,\mathrm{sec}+\mathrm{nanosec}.
+ \label{eq:07-01-ns}
+\end{equation}
+例如，$32$ 秒加 $16\,000\,000$ 纳秒得到 $32\,016\,000\,000$ 纳秒。先减去基准，再把差值换成毫秒，可避免把很大的绝对时刻过早转成低精度浮点数。
+
+同一条消息还有一个包内记录时刻 $t_b$。在本章示例中我们明确给定它，真机录制时则要查看记录器的时间来源。只有当消息头 $t_h$ 的含义已知、两端时钟已对齐时，$t_b-t_h$ 才有解释价值。即便如此，差值也可能包括采样处理、排队和通信等多段耗时。若机载电脑比记录机快 $40\,\mathrm{ms}$，一次实际耗时 $12\,\mathrm{ms}$ 的传送就会算出 $-28\,\mathrm{ms}$。这时优先查校时记录。
+
+\subsection{谁在推动 ROS 时间}
+
+回看昨天的作业，按下暂停键，电脑右下角的时间照走，屏幕里的挖掘机却应该停住。要让模型、监测节点和回放进度一起停下来，我们得知道它们分别在读哪只钟。
+
+\begin{table}[htbp]
+\centering\small
+\caption{三种时钟在一次回放中的用途}
+\label{tab:07-01-clocks}
+\begin{tabularx}{\linewidth}{L{0.22\linewidth}YY}
+\toprule
+时钟 & 从哪里取值 & 适合回答的问题\\
+\midrule
+系统时间（System Time） & 操作系统的日历时钟，可能受校时影响 & 实验日志记在当天几点？\\
+稳定时间（Steady Time） & 本机单调递增的计时源 & 从按下播放到结束，操作者实际等了多久？\\
+ROS 时间（ROS Time） & 默认跟随系统时间。节点启用仿真时间后由 \code{/clock} 驱动 & 当前回放到了哪一个作业时刻？\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\code{use_sim_time} 是节点参数。在播放器发布 \code{/clock} 的同时，模型显示节点也要使用这只钟。只给一个节点设置参数，不能自动改变同一计算图中的其余节点。启用仿真时间但尚未收到首个时钟值时，ROS 时间可能为零；不要把零当成一次有效观测。
+
+\lab 在与真实设备断开的独立教学环境中，确认已有一个时钟发布者和使用仿真时间的 \code{robot_state_publisher} 节点后，另开一个已经加载相同环境的终端检查下列三项。
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{终端\quad 核对时钟来源和节点参数}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic info /clock -v
+ros2 param get /robot_state_publisher use_sim_time
+ros2 topic echo /clock --once
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+
+第一项看发布者数量和身份，正常演练只有一个时间源。第二项应读到布尔值 \code{True}。第三项看一条时钟消息中的 \code{sec} 和 \code{nanosec}；判断时钟是否推进，还要隔一会儿再读一次。若同时看到播放器和仿真器发布时钟，先停止实验，分开两套环境。
+
+将一段 $4\,\mathrm{s}$ 的记录按 $0.5$ 倍速播放，理想用时约 $8\,\mathrm{s}$，原消息头的时间差不变。暂停时，ROS 定时器可能停止触发。回跳时，旧缓存里的“最新值”甚至来自未来，应清空队列，分段计算。第 6 章的超时判断也会受影响，不能用回放时钟给真机停机计时。
+
+\subsection{给最近邻配对加一道时间条件}
+
+设帧标记的观测时刻为 $t_f$，按时间排序的关节状态为 $t_i$。在同一段、同一时间基准下，先找最近邻，再判断是否接受：
+\begin{equation}
+ k=\arg\min_i |t_i-t_f|,\qquad
+ \Delta t=t_k-t_f,\qquad |\Delta t|\leq \varepsilon .
+ \label{eq:07-01-pair}
+\end{equation}
+本章允许一条状态供多帧比较；距离相同时取较早的一条。$\Delta t<0$ 表示配到的关节样本在画面之前。若要求每个样本只能使用一次，配对后须移除已用样本，配对率也会改变。
+
+\begin{example}[时间窗从哪里来]
+在一小段平稳运动中，假设齿尖速度不超过 $0.20\,\mathrm{m/s}$。若分配给时间错位的位移误差预算为 $4\,\mathrm{mm}$，先忽略标定误差与时钟偏差，应给多大的时间窗？
+\end{example}
+\begin{solution}
+由位移上界 $v_{\max}|\Delta t|$ 得 $\varepsilon=0.004/0.20=0.020\,\mathrm{s}$。表中的 $F_1$ 相差 $16\,\mathrm{ms}$，可接受；$F_2$ 距 $B$ 和 $C$ 分别为 $24$ 和 $26\,\mathrm{ms}$，两条都不合格。若另有最高 $5\,\mathrm{ms}$ 的相对校时误差，按最坏情况只剩 $15\,\mathrm{ms}$ 可供配对，连 $F_1$ 也要舍弃。
+\end{solution}
+
+上例的速度和误差预算用于演算。若关节状态以 $20\,\mathrm{Hz}$ 等间隔采样，相邻两条正中间的画面距离任一端都是 $25\,\mathrm{ms}$。即使一条消息也没丢，$20\,\mathrm{ms}$ 的时间窗仍会拒绝部分画面。
+
+\subsection{两个话题都有消息，为什么同步回调一次也没执行？}
+
+把目光从齿尖移到车体。假设我们想把里程计给出的运动状态和惯性测量单元（IMU）测到的角速度放在一起看。两路数据使用同一时钟，IMU 每 $10\,\mathrm{ms}$ 采一次样，里程计每 $20\,\mathrm{ms}$ 采一次样。只看频率，你可能会想，每两条 IMU 消息恰好可以挑一条配给里程计。看看图~\ref{fig:07-01-phase}，第一对该选哪两条？
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x=.207cm,y=1cm,font=\small,>=Stealth]
+  \draw[->,structurecolor] (-3,1.45)--(54,1.45);
+  \draw[->,structurecolor] (-3,0)--(54,0);
+  \node[anchor=east] at (-4,1.45){IMU};
+  \node[anchor=east] at (-4,0){里程计};
+  \foreach \x in {0,10,20,30,40,50}{
+    \pgfmathtruncatemacro{\stampval}{100+\x}
+    \fill[structurecolor] (\x,1.45) circle (2.2pt)
+      node[above=3pt] {\stampval};
+  }
+  \foreach \x in {0,20,40}{
+    \pgfmathtruncatemacro{\stampval}{101+\x}
+    \draw[structurecolor!45,dashed] (\x,1.35)--(\x,-.10);
+    \draw[main,thick,->] (\x,1.35)--(\x+1,.13);
+    \fill[main] (\x+1,0) circle (2.2pt) node[below=3pt] {\stampval};
+  }
+  \node[right,text=second,font=\footnotesize] at (2,.73){相差 $1\,\mathrm{ms}$};
+  \node[below right,font=\footnotesize] at (44,-.12){时间 / ms};
+\end{tikzpicture}
+\caption{两路等间隔采样的起点相差 1 毫秒。虚线表示同一时刻，斜箭头连接最近的两次观测}
+\label{fig:07-01-phase}
+\end{figure}
+
+\lab 把图中的九个采样时刻直接写进程序。将下列代码保存为 \code{sync_check.py}，用 Python 3 运行即可。输入数据全部在函数 \code{classroom} 里，不需要启动 ROS~2 节点。
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{Python\quad 生成两路采样时刻}{sync\_check.py}
+\begin{lstlisting}[style=bookSource]
+MS = 1_000_000
+
+def classroom():
+    imu = [t * MS for t in (100, 110, 120, 130, 140, 150)]
+    odom = [t * MS for t in (101, 121, 141)]
+    return imu, odom
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+函数返回两列按时间递增的整数。第一列的采样间隔为 10 毫秒，第二列为 20 毫秒。两列的第一项相差 1 毫秒。把下面一段接在同一文件末尾，先检查时间顺序，再为每个里程计时刻寻找最近邻。
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{Python\quad 计算带符号的时间差并统计配对数}{sync\_check.py}
+\begin{lstlisting}[style=bookSource,firstnumber=8]
+def offsets(imu, odom):
+    for seq in (imu, odom):
+        if not seq or any(b <= a for a, b in zip(seq, seq[1:])):
+            raise ValueError("check timestamps")
+    result = []
+    for t in odom:
+        best = min(imu, key=lambda s: (abs(s - t), s))
+        result.append(best - t)
+    return result
+
+if __name__ == "__main__":
+    imu, odom = classroom()
+    delta = offsets(imu, odom)
+    print(f"imu={len(imu)} odom={len(odom)} exact={delta.count(0)}")
+    print("nearest_le_2ms=", sum(abs(d) <= 2 * MS for d in delta),
+          sep="")
+    print(f"delta_ms={min(delta)/MS:+.3f}..{max(delta)/MS:+.3f}")
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+
+先看 \code{MS}。图中的时刻以毫秒表示，乘以 $10^6$ 后统一用整数纳秒计算。函数 \code{offsets} 先检查两列时刻是否严格递增，再对每个里程计时刻 $t$ 挑选最近的 IMU 样本。排序依据有两项，先比时间差的绝对值，距离相同再取较早的时刻。最后保留差值的正负号，这样才能看出哪路采样在前。
+
+用 \code{python3 sync_check.py} 运行上面的程序，得到下列输出。
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{输出摘录\quad 九个采样时刻的配对结果}{sync\_check.py}
+\begin{lstlisting}[style=bookOutput]
+imu=6 odom=3 exact=0
+nearest_le_2ms=3
+delta_ms=-1.000..-1.000
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+
+第一行的 \code{exact=0} 表示两个时间戳集合没有交集。第二行表示，若对每条里程计消息独立查找最近的 IMU 样本，三对的时间差都不超过 $2\,\mathrm{ms}$。最后一行按“IMU 时刻减里程计时刻”给出最小值和最大值。第一对相差 $100-101=-1\,\mathrm{ms}$，余下两对也是如此。增大队列能让消息多等一会儿，却不会把 $100$ 变成 $101$。
+
+\paragraph{把同一组消息交给两种同步器}
+ROS~2 的 \code{message_filters} 可以在若干路消息满足条件时调用同一个函数。为把时间问题与网络问题分开，我们先用两个 \code{SimpleFilter} 作为输入口，按时间顺序送入带消息头的 \code{Imu} 和 \code{Odometry} 对象。将下列完整程序保存为 \code{sync_filters.py}，与 \code{sync_check.py} 放在同一目录。每次运行函数都会建立两条新队列。
+
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{Python\quad 用相同的消息比较两种同步器}{sync\_filters.py}
+\begin{lstlisting}[style=bookSource]
+"""ROS 2 Jazzy Python demonstration. Feed local objects only. No publishers."""
+from message_filters import SimpleFilter, TimeSynchronizer, ApproximateTimeSynchronizer
+from nav_msgs.msg import Odometry
+from sensor_msgs.msg import Imu
+from sync_check import classroom
+
+
+def run(slop=None):
+    left, right = SimpleFilter(), SimpleFilter()
+    streams = [left, right]
+    if slop is None:
+        sync = TimeSynchronizer(streams, queue_size=10)
+    else:
+        sync = ApproximateTimeSynchronizer(streams, queue_size=10, slop=slop)
+    pairs = []
+    sync.registerCallback(lambda a, b: pairs.append((a, b)))
+    imu, odom = classroom()
+    events = [(t, left, Imu) for t in imu] + [(t, right, Odometry) for t in odom]
+    for stamp, stream, cls in sorted(events, key=lambda event: event[0]):
+        msg = cls()
+        msg.header.stamp.sec, msg.header.stamp.nanosec = divmod(stamp, 10**9)
+        stream.signalMessage(msg)
+    return len(pairs)
+
+
+if __name__ == '__main__':
+    print(f'exact={run()} approx_2ms={run(0.002)}')
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+
+进入第一个分支时，程序建立严格同步器，只有两个消息头时间戳相同才触发回调。另一个分支建立近似同步器，\code{slop} 的单位是秒，$2\,\mathrm{ms}$ 要写成 \code{0.002}。两行中的 \code{queue_size=10} 限制每路保留的候选消息数。\code{registerCallback} 注册回调，每找到一对，就把它存入 \code{pairs}。随后程序按时刻顺序把九个消息送到两个输入口。入口函数分别用严格同步和近似同步统计配对次数。在装有 Jazzy、\code{message_filters}、\code{sensor_msgs} 和 \code{nav_msgs} 的终端里执行：
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{终端\quad 运行同步回调练习}{Bash}
+\begin{lstlisting}[style=bookCommand]
+source /opt/ros/jazzy/setup.bash
+python3 sync_filters.py
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+
+\checkresult 分别记录两种同步器的回调次数，再用图中的时间戳解释差异。若把 \code{0.002} 改为 \code{0.001}，恰好相差 1 毫秒的两条消息能通过吗？\href{https://github.com/ros2/message_filters/blob/jazzy/src/message_filters/__init__.py}{Jazzy 的 Python 源码}最终检查时间跨度是否\keypoint{小于} \code{slop}，等于边界也会被拒绝。前面的离线脚本采用“小于或等于”，两者的边界条件不同。
+
+再给 $100\,\mathrm{ms}$ 这一条 IMU 样本配两条里程计消息，时刻分别为 $100.5$ 和 $101\,\mathrm{ms}$。若窗口内没有别的 IMU 样本，离线逐条找最近邻可以得到两对。近似同步器在第一对触发回调后会从队列中取走已用消息，第二条里程计消息得等新的候选。这就是为什么计算离线配对率时，要把是否允许复用写清楚。
+
+
+\paragraph{只改一个采样时刻}
+在 \code{sync_check.py} 中把 $121$ 改为 $124$，其他数字保持不变。先在图上判断哪一对会超出时间窗，再运行一次。第二条里程计消息离 $120\,\mathrm{ms}$ 的样本最近，两者相差 $4\,\mathrm{ms}$，因此只有第一对和第三对通过。再把统计条件中的 \code{2 * MS} 改成 \code{4 * MS}，把输出标签改为 \code{nearest_le_4ms}。此时容差放宽到 $4\,\mathrm{ms}$，离线程序又能接受三对，但采样时刻并没有变化。下一节我们把一次动臂运动录下来，看看怎样从记录里取出观测时刻与记录时刻。
