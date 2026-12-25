@@ -1,4 +1,4 @@
-﻿\section{joint\_state\_publisher 与 robot\_state\_publisher 联动}\label{sec:05-04}
+\section{joint\_state\_publisher 与 robot\_state\_publisher 联动}\label{sec:05-04}
 
 在实验台上调 Joule~0 时，常见的一幕是：URDF 已经加载，RViz2 里也能看到整台挖掘机，但你拖动 \code{joint_state_publisher_gui} 的滑块，动臂、斗杆和铲斗却没有反应。模型本身没坏，缺的是把关节位置送进 TF 树的链路。这一节我们就把 \code{joint_state_publisher} 和 \code{robot_state_publisher} 接起来，看看关节状态怎样变成模型姿态。
 
@@ -69,7 +69,7 @@ ros2 topic echo /joint_states --once
 
 \begin{BookPanel}{运行结果\quad 关节名称与位置}{JointState}
 \begin{lstlisting}[style=bookOutput]
-name: [turret_joint, boom_joint, arm_joint, bucket_joint]
+name: [turret, boom, arm, bucket]
 position: [0.0, 0.18, -0.32, 0.06]
 \end{lstlisting}
 \end{BookPanel}
@@ -83,7 +83,7 @@ position: [0.0, 0.18, -0.32, 0.06]
 话题 QoS 也需要在联调时核对。发布端与订阅端的可靠性、历史深度不匹配时，\code{ros2 topic list} 仍能看到话题，订阅端却可能收不到数据。\code{ros2 topic info /joint_states -v} 会列出两端配置，便于判断问题是否出在通信层。节点和话题都在、模型却不动的情况，有时就来自这里。
 
 \begin{example}[关节名称不一致]
-URDF 中的关节名为 \code{boom_joint}，而某个状态源发布的分量名为 \code{boom}。机器人状态发布器不会把 \code{boom} 的位置赋给 \code{boom_joint}，\code{boom_link} 的变换会停在初始状态。用 \code{ros2 topic echo /joint_states --once} 查看 \code{name} 列表，再与 URDF 中的关节名对照，就能发现拼写或命名规则不一致。修复应发生在状态源或 URDF 上；修改 Fixed Frame 或 RViz2 显示项不能解决名称映射问题。
+URDF 中的关节名为 \code{boom}，而某个状态源发布的分量名为 \code{boom_joint}。机器人状态发布器不会把 \code{boom_joint} 的位置赋给 \code{boom}，\code{boom_link} 的变换会停在初始状态。用 \code{ros2 topic echo /joint_states --once} 查看 \code{name} 列表，再与 URDF 中的关节名对照，就能发现拼写或命名规则不一致。修复应发生在状态源或 URDF 上；修改 Fixed Frame 或 RViz2 显示项不能解决名称映射问题。
 \end{example}
 
 \begin{safetybox}[模型调试工具不是安全装置]
