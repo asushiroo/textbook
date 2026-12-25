@@ -8,6 +8,10 @@
 |---|---|---|---|---|
 | 04-01-a | book1-ros2-dev/chapters/chapter04/images/ch04_s01_circle.png | 作者提供的 Jazzy 仿真截图（画圆，仅保留绘图区） | 4.1 | 2026-12-25 |
 | 04-01-b | book1-ros2-dev/chapters/chapter04/images/ch04_s01_goal.png | 作者提供的 Jazzy 仿真截图（定点，仅保留绘图区） | 4.1 | 2026-12-25 |
+| 04-04-a | book1-ros2-dev/chapters/chapter04/images/ch04_s04_draw.png | 作者提供的 Jazzy 仿真截图，仅保留绘图区（绘制完成） | 4.4 | 2026-12-25 |
+| 04-04-b | book1-ros2-dev/chapters/chapter04/images/ch04_s04_clear.png | 作者提供的 Jazzy 仿真截图，仅保留绘图区（清屏） | 4.4 | 2026-12-25 |
+| 04-04-c | book1-ros2-dev/chapters/chapter04/images/ch04_s04_reset.png | 作者提供的 Jazzy 仿真截图，仅保留绘图区（复位） | 4.4 | 2026-12-25 |
+| 04-04-d | book1-ros2-dev/chapters/chapter04/images/ch04_s04_negative.png | 作者提供的 Jazzy 仿真截图，仅保留绘图区（漏抬笔） | 4.4 | 2026-12-25 |
 | IMG-05-01 | `book1-ros2-dev/chapters/chapter05/images/ch05_s01_digital_twin_frames.png` | 数字孪生 K5901 工作装置截图，叠加 ①–⑦ link 坐标系编号与图例；用户选定版本 | 5.1 节图 5.1 | 2026-12-25 |
 | IMG-05-02 | `book1-ros2-dev/chapters/chapter05/images/ch05_s02_tf_tree.png` | 虚拟机 ROS 2 Lyrical 中实际运行 5.2 节节点后，由 `tf2_tools view_frames` 生成的 TF 树 | 5.2 节图 5.2 | 2026-12-25 |
 | IMG-05-03 | `book1-ros2-dev/chapters/chapter05/images/ch05_s03_rviz_model.png` | 虚拟机 ROS 2 Lyrical 中加载本章 Xacro 的 RViz2 简化教学模型截图 | 5.3 节图 5.3 | 2026-12-25 |
