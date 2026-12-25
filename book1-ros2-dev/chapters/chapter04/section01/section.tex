@@ -1,390 +1,360 @@
 \section{话题（Topic）发布/订阅与设备状态/控制指令流}
 \label{sec:04-01}
 
-% 本节各段均为短清单，标题与代码同页，配色和行号沿用共享模板。
 \begingroup
 \tcbset{joule code panel/.append style={unbreakable}}
-矿山沙盘旁的监视屏和远程操作台都要显示动臂角度。再接入一个记录程序，采集端需要把同一个角度多发一遍吗？我们先把一条读数从沙盘传到操作台，再看看增加一个订阅者会发生什么。
+让小海龟向前走，给它一个速度就行了。要让它停在 $(1,1)$ 附近，还需要知道什么？我们先给小海龟发一条速度指令，再用两段随书程序分别让它画圆、走到指定位置。留意两段程序的区别，哪一段需要知道小海龟走到了哪里？
 
-\subsection{先让两个终端交换一条关节状态}
+\subsection{启动小海龟，找出两个话题}
 
-请关闭设备桥接程序，在开发机上用 Ubuntu 24.04 LTS、ROS~2 Jazzy 和 Python 3.12 做本机实验。我们用标准消息 \code{sensor_msgs/msg/JointState} 模拟关节状态，无需连接真机。
+在装有 ROS~2 Jazzy 桌面版的 Ubuntu 24.04 上，进入第一册根目录 \code{book1-ros2-dev}，并排打开两个 Bash 终端。左边的 A 只运行仿真器，右边的 B 用来查看消息和运行程序。仿真器会另外弹出一个绘图窗口。
 
-\paragraph{（1）把两个终端并排放好}
-在第一册根目录 \code{book1-ros2-dev} 打开两个 Bash 终端。左边的 A 代表设备，右边的 B 代表操作台。整个实验只用这两个窗口。记住它们各自代表谁，最后发送目标时，消息会沿相反方向传送。
-
-两边分别执行下面这组命令。即使两个窗口都在同一目录，也要各执行一次。
-
-\begin{BookPanel}{终端 A、B\quad 设置本机通信}{Bash}
+\begin{BookPanel}{终端 A、B\quad 各执行一次，限定在本机通信}{Bash}
 \begin{lstlisting}[style=bookCommand]
 source /opt/ros/jazzy/setup.bash
-echo "$ROS_DISTRO"
-python3 -c "import rclpy; print('rclpy OK')"
 export ROS_DOMAIN_ID=51
 export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 unset ROS_STATIC_PEERS
-T=/joule0_lab/state41
-M=sensor_msgs/msg/JointState
+echo "$ROS_DISTRO $ROS_DOMAIN_ID"
 \end{lstlisting}
 \end{BookPanel}
 
-两边都应看到 \code{jazzy} 和 \code{rclpy OK}。第一行让当前终端找到 ROS~2 的命令和 Python 模块。若看到 \code{ModuleNotFoundError: No module named 'rclpy'}，先在报错的窗口重新执行第一行，再试第三行。若仍失败，在该窗口用 \code{which python3} 检查是否误用了其他 Python 环境。
+两边都应显示 \code{jazzy 51}。新开的终端不会继承另一个窗口里刚设置的变量。中途换了窗口，记得在新窗口重做这一步。
 
-我们把通信域设为 51，自动发现范围限制在本机，并清除静态发现地址。最后两行用 \code{T} 保存话题名，用 \code{M} 保存消息类型。中途换了窗口，就在新窗口重做这组设置。
-
-\paragraph{（2）在终端 A 发布}
-假设采集程序在第 8 秒读到了斗杆和动臂的位置。为了看清同一条观测被反复发送时会发生什么，先把采样时刻和两个角度都固定下来。
-
-\begin{BookPanel}{终端 A\quad 发布关节状态}{Bash}
+\begin{BookPanel}{终端 A\quad 启动仿真器}{Bash}
 \begin{lstlisting}[style=bookCommand]
-ros2 topic pub -r 5 --qos-reliability best_effort "$T" "$M" \
-  "{header: {stamp: {sec: 8, nanosec: 0}},
-    name: [arm_joint, boom_joint], position: [0.663225, 0.218166]}"
+ros2 run turtlesim turtlesim_node
 \end{lstlisting}
 \end{BookPanel}
 
-终端 A 会逐条打印发布记录。\texttt{-r 5} 让命令每秒发布 5 次。看着 \code{publishing} 后的编号不断增加，再看每条消息的 \texttt{stamp}。发布了 5 次，采样时刻变过几次？这里先让收发两端都用 \texttt{best\_effort}，下一节再改变它。\textbf{让 A 一直发布，直到第 4.1.4 节第（3）步再停。}
+看到蓝色窗口中央的小海龟了吗？让 A 保持运行。接下来，除非特别说明，命令都在 B 中执行。
 
-\paragraph{（3）在终端 B 找到发布者}
-保持终端 A 运行，在终端 B 查询这个话题。先看话题名，再看谁在发布。
-
-\begin{BookPanel}{终端 B\quad 查看话题端点}{Bash}
+\begin{BookPanel}{终端 B\quad 列出话题名及消息类型}{Bash}
 \begin{lstlisting}[style=bookCommand]
-ros2 topic list
-ros2 topic info -v "$T"
+ros2 topic list -t
 \end{lstlisting}
 \end{BookPanel}
 
-第一条命令的输出中应有 \code{/joule0_lab/state41}。第二条命令用 \code{-v} 展开端点信息。下面摘录其中几行。
+选出带有 \code{turtle1} 的两行。方括号左边是话题名，括号内是消息类型。
 
-\begin{BookPanel}{运行结果\quad 发布端信息}{JointState}
+\begin{BookPanel}{输出\quad 与运动有关的两行}{终端}
 \begin{lstlisting}[style=bookOutput]
-Type: sensor_msgs/msg/JointState
+/turtle1/pose [turtlesim/msg/Pose]
+/turtle1/cmd_vel [geometry_msgs/msg/Twist]
+\end{lstlisting}
+\end{BookPanel}
+
+\code{pose} 表示位姿，包括平面位置和朝向。\code{cmd_vel} 是速度指令。小海龟此刻静止不动，哪一个话题上已经有消息了？
+
+\subsection{先读位姿，再发速度}
+
+\paragraph{（1）查看谁在发布，谁在订阅}
+先别急着让小海龟动起来。在只有仿真器运行的情况下，依次查看两个话题的端点数量。
+
+\begin{BookPanel}{终端 B\quad 查看两个话题的连接情况}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic info /turtle1/pose
+ros2 topic info /turtle1/cmd_vel
+\end{lstlisting}
+\end{BookPanel}
+
+把两次输出放在一起读。每组三行依次给出消息类型、发布者数量和订阅者数量。
+
+\begin{BookPanel}{输出\quad 上面一组为位姿，下面一组为速度指令}{终端}
+\begin{lstlisting}[style=bookOutput]
+Type: turtlesim/msg/Pose
 Publisher count: 1
-Endpoint type: PUBLISHER
-  Reliability: BEST_EFFORT
-  History (Depth): UNKNOWN
 Subscription count: 0
-\end{lstlisting}
-\end{BookPanel}
 
-这里有一个发布者，使用 \code{JointState} 消息，提供的可靠性为 \code{BEST_EFFORT}。本次查询没有给出历史队列的具体深度，\code{UNKNOWN} 不能读成深度为零。最后一行的 0 则有明确含义，当前没有发现订阅者。刚才我们只是查询了话题。
-
-\paragraph{（4）读一条消息}
-在终端 B 中订阅一次。选项 \texttt{--once} 使命令在收到第一条消息后退出，终端 A 仍会继续发布。
-
-\begin{BookPanel}{终端 B\quad 订阅一次}{Bash}
-\begin{lstlisting}[style=bookCommand]
-ros2 topic echo "$T" "$M" --once --qos-reliability best_effort
-\end{lstlisting}
-\end{BookPanel}
-
-收到一条后，B 会回到命令提示符。先看输出中的四个数组。
-
-\begin{BookPanel}{运行结果\quad 关节名称与位置}{JointState}
-\begin{lstlisting}[style=bookOutput]
-name:
-- arm_joint
-- boom_joint
-position:
-- 0.663225
-- 0.218166
-velocity: []
-effort: []
-\end{lstlisting}
-\end{BookPanel}
-
-动臂（俗称大臂）的名称是 \texttt{boom\_joint}，在第二项，所以应取第二个数。转动关节位置用弧度表示。换算成操作员习惯的角度，得到 $0.218166\times180^\circ/\pi\approx12.5^\circ$。如果直接把读数后面加上度数符号，屏幕显示的就只有约 $0.22^\circ$。
-
-为什么速度和力矩两栏空着？回头看 A 的发布命令，里面只填了时间戳、名称和位置。对这两个转动关节，\code{velocity: []} 表示没有提供角速度，\code{velocity: [0.0, 0.0]} 才表示两个角速度都为零。力矩数组 \code{effort} 也可以留空。凡是提供了数据的数组，元素个数和顺序都要与 \code{name} 对应。
-
-\subsection{从一个发布者到多个订阅者}
-
-\paragraph{（1）先让读数滚动起来}
-在 B 中去掉 \code{--once}，再订阅同一个话题。
-
-\begin{BookPanel}{终端 B\quad 持续显示关节状态}{Bash}
-\begin{lstlisting}[style=bookCommand]
-ros2 topic echo "$T" "$M" --qos-reliability best_effort
-\end{lstlisting}
-\end{BookPanel}
-
-每出现一道 \code{---}，就读完了一条消息。看过几条后，\textbf{只在 B 按 Ctrl+C}。左边 A 的发布编号仍在增加。接下来我们要看一个订阅者退出时，另一个订阅者还能不能继续工作。
-
-\paragraph{（2）在一个窗口里观察两个订阅者}
-在 B 运行配套程序。它在同一个节点内创建两个订阅者，分别模拟监视屏和记录器。两个订阅者各有一个计数器，每收到一条消息就加 1。
-
-\begin{BookPanel}{终端 B\quad 同时接入监视屏和记录器}{Bash}
-\begin{lstlisting}[style=bookCommand]
-python3 examples/chapter04/fanout41.py
-\end{lstlisting}
-\end{BookPanel}
-
-等双方各收到至少三条消息，程序撤掉监视屏的订阅。记录器再收到三条后，程序打印第二次统计并自动退出。运行时只需观察，无需手动停止。
-
-\begin{BookPanel}{运行结果\quad 关闭监视屏前后}{fanout41.py}
-\begin{lstlisting}[style=bookOutput]
-subscriptions=2 display=3 recorder=3
-display stopped
-subscriptions=1 display=3 recorder=6
-\end{lstlisting}
-\end{BookPanel}
-
-把前后两行对着看。监视屏的计数停在 3，记录器却从 3 增到 6。两次打印之间，A 的发布命令没有变。若还有其他程序订阅这个话题，\code{subscriptions} 会把它们也算进去。两端建立连接的先后也会影响起始计数。判断实验是否成功，重点看监视屏停下后，记录器能否再多收三条。
-
-\begin{definition}{话题}{04-01-topic}
-话题（Topic）是 ROS 2 中按名称区分的消息通道。发布者向话题写入某一类型的消息，订阅者从该话题接收消息。一个话题可以有多个发布者和多个订阅者。两端要交换消息，还需满足类型和服务质量策略等匹配条件。
-\end{definition}
-
-图~\ref{fig:04-01-flow} 中，沿上方箭头看，一份状态可以供两个程序使用。沿下方箭头看，指令发布节点把控制目标发往设备。两个方向各用一个话题。在接口清单中，应分别记录它们的名称和消息类型。
-
-\begin{figure}[htbp]
-\centering
-\begin{tikzpicture}[x=1cm,y=1cm, font=\small,
-  endpoint/.style={draw=structurecolor,rounded corners=2pt,fill=structurecolor!4,
-  minimum width=3.55cm,minimum height=.82cm},
-  flow/.style={->,>=stealth,line width=.85pt,main}]
-  \node[endpoint,minimum height=3.35cm,align=center] (dev) at (0,0) {Joule~0\\[3pt]设备端};
-  \node[endpoint] (mon) at (10,1.27) {记录器};
-  \node[endpoint] (cli) at (10,0) {监视屏};
-  \node[endpoint] (pub) at (10,-1.27) {指令发布节点};
-  \draw[flow] (1.78,1.27) -- node[above]{状态话题} (mon.west);
-  \draw[flow] (6.25,1.27) |- (cli.west);
-  \fill[main] (6.25,1.27) circle (1.6pt);
-  \draw[flow,structurecolor] (pub.west) -- node[above]{控制话题} (1.78,-1.27);
-\end{tikzpicture}
-\caption{设备状态与控制指令的传送方向（本机模拟）}
-\label{fig:04-01-flow}
-\end{figure}
-
-两个终端各自承担的任务见表~\ref{tab:04-01-direction}。现在读第一行。等到第 4.1.5 节，再按第二行把目标送回去。
-
-\begin{table}[htbp]
-\centering
-\caption{在开发机上模拟状态与目标的传送}
-\label{tab:04-01-direction}
-\small
-\begin{tabularx}{\linewidth}{C{.10\linewidth}L{.28\linewidth}YL{.16\linewidth}}
-\toprule
-方向 & 练习话题 & 消息类型 & 角度所在字段\\
-\midrule
-A 到 B & \code{/joule0_lab/state41} & \code{sensor_msgs/msg/JointState} & \code{position}\\
-B 到 A & \code{/joule0_lab/target41} & \code{std_msgs/msg/Float64} & \code{data}\\
-\bottomrule
-\end{tabularx}
-\end{table}
-
-两个话题都用弧度传送角度。状态消息中有多个关节位置，目标消息只用一个数表示动臂的目标角度。两个终端都在本机运行，接收目标的终端只显示数值。
-
-\subsection{把读数过程写进订阅回调}
-
-如果把取值语句写成 \texttt{msg.position[1]}，在这个例子里完全正确。不过，采集程序改了关节排列次序，程序还能读对吗？我们把刚才的关节名和位置抄在纸上，换个次序试试。
-
-\begin{example}[两条消息中的动臂角度]
-下面两行位置数组均以弧度为单位。若每次都取 \texttt{position[1]}，屏幕上会显示哪两个数？动臂角度实际改变了多少？
-\end{example}
-
-\begin{BookPanel}{示例数据\quad 两次采样的字段顺序}{JointState}
-\begin{lstlisting}[style=bookOutput]
-name:     [arm_joint, boom_joint]
-position: [0.663225, 0.218166]
-
-name:     [boom_joint, arm_joint]
-position: [0.221657, 0.663225]
-\end{lstlisting}
-\end{BookPanel}
-
-\begin{solution}
-取下标 1，先后读到 $0.218166$ 和 $0.663225$ 弧度，换算得 $12.5^\circ$ 和 $38.0^\circ$。第二次读到的是斗杆角度。沿着 \code{boom_joint} 找，第二次应取下标 0。动臂转过的角度约为 $(0.221657-0.218166)\times180^\circ/\pi\approx0.2^\circ$。
-\end{solution}
-
-在第一册根目录打开 \code{examples/chapter04/watch41.py}。先看其中只负责取值的函数。
-
-\begin{BookPanel}{Python\quad 按关节名读取动臂角度}{watch41.py}
-\begin{lstlisting}[style=bookSource]
-from math import degrees, isfinite
-
-def read_boom(msg):
-    names, positions = msg.name, msg.position
-    if len(names) != len(positions) or len(set(names)) != len(names):
-        return None
-    if 'boom_joint' not in names:
-        return None
-    angle = positions[names.index('boom_joint')]
-    return degrees(angle) if isfinite(angle) else None
-\end{lstlisting}
-\end{BookPanel}
-
-第一道检查防止名称与位置对不齐，或同一个名称指向两个位置。标准消息允许位置数组为空，但这时显示程序取不到角度。第二道检查确认这一帧确实含有动臂。最后才查下标、取值、检查数值是否有限，并用 \texttt{degrees} 换算单位。读不到时返回 \texttt{None}，因为 $0^\circ$ 本身也可以是有效读数。
-
-\paragraph{把函数接到话题上}
-程序的 \texttt{main()} 先初始化 \texttt{rclpy}，创建名为 \texttt{watch41} 的节点，再登记回调。下面这两行把消息类型、练习话题、回调函数和接收策略连在一起。
-
-\begin{BookPanel}{Python\quad 登记订阅回调}{watch41.py}
-\begin{lstlisting}[style=bookSource]
-node.create_subscription(JointState, '/joule0_lab/state41',
-                         observe, qos_profile_sensor_data)
-\end{lstlisting}
-\end{BookPanel}
-
-进入 \texttt{rclpy.spin(node)} 后，每取到一条消息，执行器就可以调用 \texttt{observe}。回调先用 \texttt{read\_boom} 读角度，再把 \texttt{header.stamp} 中的秒和纳秒合成一个整数。练习只使用一个模拟数据源，约定时间戳为正，且每次新采样都严格递增。换数据源或重置模拟时钟后要重新建立基准。
-
-\begin{BookPanel}{Python\quad 比较相邻观测的时间戳}{watch41.py}
-\begin{lstlisting}[style=bookSource]
-if last is None:
-    state = 'first'
-elif ns > last:
-    state = 'new'
-elif ns == last:
-    state = 'repeat'
-else:
-    print('time reversed: check source and restart', flush=True)
-    return
-last = ns
-\end{lstlisting}
-\end{BookPanel}
-
-这里的 \texttt{last} 保留上一次通过检查的时间戳。第一次没有比较对象，先记为 \texttt{first}。时间戳增大时标记为 \texttt{new}，相同时标记为 \texttt{repeat}。若时间戳回退，回调提前返回，保留原来的基准。此时要核对消息来源、时钟和到达次序，不能把迟到的旧样本当成新姿态。
-
-\subsection{实践：角度没变，观测更新了吗}
-
-\paragraph{（1）检查接收频率}
-先看左边 A 的发布编号是否仍在增加。若刚才误停了 A，在 A 重新执行第 4.1.1 节第（2）步的发布命令。然后在 B 测量接收频率。
-
-\begin{BookPanel}{终端 B\quad 测量消息接收频率}{Bash}
-\begin{lstlisting}[style=bookCommand]
-ros2 topic hz "$T"
-\end{lstlisting}
-\end{BookPanel}
-
-这条命令也会创建一个订阅者。等 B 打印几组统计后，\textbf{只在 B 按 Ctrl+C}。下面是一次实验中的一组数据。
-
-\begin{BookPanel}{运行结果\quad 接收频率与间隔}{ros2 topic hz}
-\begin{lstlisting}[style=bookOutput]
-average rate: 5.031
-    min: 0.180s max: 0.200s std dev: 0.00487s window: 16
-\end{lstlisting}
-\end{BookPanel}
-
-这一次，工具用 16 个相邻接收间隔计算出平均频率 $5.031\,\mathrm{Hz}$。最短间隔为 180 毫秒，最长为 200 毫秒，标准差为 4.87 毫秒。设定的发送周期是 $1/5=0.2$ 秒，实际到达间隔会有波动。读数接近 $5\,\mathrm{Hz}$，能说明动臂位置每秒重新采集了五次吗？
-
-有时第一组统计前会出现 \code{does not appear to be published yet}。查询开始时，工具可能还没发现话题类型。若随后连续出现统计值，说明工具已收到消息。若一直没有统计值，在 B 按 Ctrl+C，再用 \code{ros2 topic info "$T"} 查看发布者数量。
-
-\paragraph{（2）检查观测时间戳}
-让 A 继续发布，在 B 启动监测节点。这次先不要按 Ctrl+C。
-
-\begin{BookPanel}{终端 B\quad 启动动臂监测节点}{Bash}
-\begin{lstlisting}[style=bookCommand]
-python3 examples/chapter04/watch41.py
-\end{lstlisting}
-\end{BookPanel}
-
-程序在每次回调时打印观测时刻和动臂角度。先比较开头两行。
-
-\begin{BookPanel}{运行结果\quad 同一观测到达两次}{watch41.py}
-\begin{lstlisting}[style=bookOutput]
-first t=8000000000 boom=12.5 deg
-repeat t=8000000000 boom=12.5 deg
-\end{lstlisting}
-\end{BookPanel}
-
-\texttt{first} 表示接收到了第一条有效样本。第二条消息虽晚到约 $0.2$ 秒，观测时间戳仍是 $8\,000\,000\,000$ 纳秒，程序把它标为 \texttt{repeat}。若没有输出，先查 A 是否仍在发布，再查通信域与消息类型。
-
-\paragraph{（3）停掉发布者，看看话题还在不在}
-等 B 连续显示 \code{repeat}，这次\textbf{只在 A 按 Ctrl+C}。B 不再刷新，却没有回到命令提示符。保持 B 运行，等几秒钟后，在已经空出来的 A 中查询。
-
-\begin{BookPanel}{终端 A\quad 发布停止后查询话题}{Bash}
-\begin{lstlisting}[style=bookCommand]
-ros2 topic info "$T"
-\end{lstlisting}
-\end{BookPanel}
-
-先看下面两行。在只有本节监测节点订阅的情况下，会看到这样的计数。
-
-\begin{BookPanel}{运行结果\quad 仍有订阅者在等待}{ros2 topic info}
-\begin{lstlisting}[style=bookOutput]
+Type: geometry_msgs/msg/Twist
 Publisher count: 0
 Subscription count: 1
 \end{lstlisting}
 \end{BookPanel}
 
-B 仍在订阅，所以话题名还查得到。发布者数却是 0，B 只能继续等。即使看到的是三个订阅者，结论也一样。以后遇到程序没有报错又不打印数据，先查发布者数量。若刚停止发布时仍显示 1，稍等片刻再查。
+仿真器向外发布位姿，同时订阅速度指令。第二组中的 0 说明还没有程序给小海龟发指令。第一组中的 0 则说明这时还没有程序接收位姿。下面给它加一个订阅者。
 
-\paragraph{（4）交换关节顺序，只发一次}
-不用重启 B。我们在 A 把名称和对应位置一起调换顺序，把模拟采样时刻改为第 $8.4$ 秒。两个关节各自的角度都保持不变。
-
-\begin{BookPanel}{终端 A\quad 交换关节顺序并更新采样时刻}{Bash}
+\begin{BookPanel}{终端 B\quad 只接收一条位姿}{Bash}
 \begin{lstlisting}[style=bookCommand]
-ros2 topic pub --once --qos-reliability best_effort "$T" "$M" \
-  "{header: {stamp: {sec: 8, nanosec: 400000000}},
-    name: [boom_joint, arm_joint], position: [0.218166, 0.663225]}"
+ros2 topic echo /turtle1/pose --once
 \end{lstlisting}
 \end{BookPanel}
 
-这次动臂排在第一位。先看终端 B 多出的一行，再按 Ctrl+C 结束订阅。
+选项 \code{--once} 让命令收到一条消息就退出。刚启动仿真器时，读到的位姿如下。
 
-\begin{BookPanel}{运行结果\quad 换序后的新观测}{watch41.py}
+\begin{BookPanel}{输出\quad 小海龟的初始状态}{终端}
 \begin{lstlisting}[style=bookOutput]
-new t=8400000000 boom=12.5 deg
+x: 5.544444561004639
+y: 5.544444561004639
+theta: 0.0
+linear_velocity: 0.0
+angular_velocity: 0.0
 \end{lstlisting}
 \end{BookPanel}
 
-标记 \code{new} 说明这次采样比上一条晚。两次都读到 $12.5^\circ$，说明按名称取值经受住了换序检验。
+前两行给出横、纵坐标。第三行的朝向角 $\theta=0$，说明小海龟正朝着 $x$ 轴正方向，也就是窗口右侧。最后两行是线速度和角速度，两者都为零。静止的小海龟照样可以发布位姿。
 
+\paragraph{（2）向前走一步}
+如果此时只给一个向前的速度，哪个坐标会变？先记下你的判断，再执行下面的命令。
 
-\begin{example}[哪一段时间可以相减]
-终端 B 上的两次有效观测相隔多久？如果你花了 10 秒才敲完第二条发布命令，答案会改变吗？
+\begin{BookPanel}{终端 B\quad 沿小海龟自身的前方发送一次速度指令}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic pub --once /turtle1/cmd_vel geometry_msgs/msg/Twist \
+  '{linear: {x: 1.0}}'
+\end{lstlisting}
+\end{BookPanel}
+
+这次只发一条指令，前进速度为 1，角速度默认为零。等小海龟停稳，再执行一次 \code{ros2 topic echo /turtle1/pose --once}。
+
+\begin{BookPanel}{输出\quad 一次直行结束后的位姿}{终端}
+\begin{lstlisting}[style=bookOutput]
+x: 6.5524444580078125
+y: 5.544444561004639
+theta: 0.0
+linear_velocity: 0.0
+angular_velocity: 0.0
+\end{lstlisting}
+\end{BookPanel}
+
+这次 $x$ 增加了约 $1.008$，$y$ 和 $\theta$ 没变。为什么线速度又变成了零？仿真器收到速度指令后让小海龟运动了一小段时间，随后因没有收到后续指令而停车。这里的 $1.0$ 给定的是速度。要走多远，还取决于这个速度持续了多久。
+
+\begin{definition}{话题}{04-01-topic}
+话题是 ROS~2 中按名称区分的消息通道。发布者向话题发送指定类型的消息，订阅者从话题接收消息。同一话题允许多个发布者和多个订阅者，通信双方的消息类型和服务质量策略需要相容。
+\end{definition}
+
+\paragraph{（3）同一份位姿能让两个程序同时读吗}
+在 B 执行 \code{ros2 topic echo /turtle1/pose}，观察几秒后按 \code{Ctrl+C}。现在想一边接收位姿，一边统计接收频率，又不想再开一个终端，可以让两个订阅者在后台运行一会儿。
+
+\begin{BookPanel}{终端 B\quad 让两个订阅者同时工作}{Bash}
+\begin{lstlisting}[style=bookCommand]
+timeout -s INT 12s ros2 topic echo /turtle1/pose > /dev/null &
+timeout -s INT 8s ros2 topic hz /turtle1/pose &
+sleep 3
+ros2 topic info /turtle1/pose
+\end{lstlisting}
+\end{BookPanel}
+
+整组一起执行。前两行末尾的 \code{&} 让两个命令在后台运行。第一个接收位姿，把输出送到 \code{/dev/null} 以免刷屏。第二个统计接收频率。等待 3 秒，让两个订阅者都被发现，再查端点数量。
+
+\begin{BookPanel}{输出\quad 在测频结果中找到端点数量（节选）}{终端}
+\begin{lstlisting}[style=bookOutput]
+average rate: 62.501
+    min: 0.015s max: 0.016s std dev: 0.00040s window: 127
+Type: turtlesim/msg/Pose
+Publisher count: 1
+Subscription count: 2
+\end{lstlisting}
+\end{BookPanel}
+
+发布者仍然只有 1 个，订阅者却有了 2 个。仿真器只需发布一份位姿，两个程序便能各自接收。这一轮每秒约收到 62.5 条，相邻消息间隔约为 $0.016$ 秒。若起初提示未发现话题，随后已有统计值，可以继续。
+
+\code{timeout} 分别在第 8 秒结束测频、第 12 秒结束位姿接收。等两个后台任务都退出后，按回车，再执行最后一行，订阅者数量应回到 0。
+
+若稍后看到两行 \code{Exit 124}，请看同一行后面的命令名。\code{timeout} 到时便会结束相应的订阅命令并返回 124。Bash 有时等到下一次显示提示符才报告结果，恰好把这两行排在编译输出之后。判断编译是否成功，要看 \code{colcon} 自己的汇总行。
+
+小海龟一直停着，为什么还有这么多消息？仿真器会连续发布位姿。即使两次坐标相同，也可能是两次独立的观测。\code{Pose} 没有采样时间戳，单凭坐标相同，无法断定收到的是重复采样。
+
+\subsection{运行随书程序，让小海龟画圆}
+
+刚才只发了一次指令。要让小海龟持续转弯，可以定时发送同样的速度。本节采用桑欣《ROS 2 机器人开发：从入门到实践》第 3 章的两个 C++ 示例。打开随书代码目录 \code{ros2bookcode-master}，在 \code{chapt3/topic_ws/src/demo_cpp_topic/src} 下找到 \code{turtle_circle.cpp} 和 \code{turtle_control.cpp}。
+
+\paragraph{（1）构建示例包}
+把随书代码解压到仓库中以 \code{ref/01} 开头的参考书目录下，保留 \code{ros2bookcode-master} 这一层。若解压在其他位置，先用 \code{export ROSBOOK_SRC="/path/to/ros2bookcode-master"} 指定这个目录的绝对路径，路径中有空格时加双引号。
+
+\begin{BookPanel}{终端 B\quad 首次构建并加载示例包}{Bash}
+\begin{lstlisting}[style=bookCommand]
+bash examples/chapter04/build41.bash
+source examples/ros2_ws/install/local_setup.bash
+ros2 pkg executables demo_cpp_topic
+\end{lstlisting}
+\end{BookPanel}
+
+脚本用 \code{colcon} 编译原书示例包。出现 \code{1 package finished} 后再执行后两行。确认列表中有 \code{turtle_circle} 和 \code{turtle_control}。新开 B 时，设置通信域后重做第二行。
+
+\paragraph{（2）观察轨迹}
+先用 \code{/reset} 让小海龟回到窗口中央。第一行返回 \code{Empty_Response()} 后再执行第二行。
+
+\begin{BookPanel}{终端 B\quad 复位后启动画圆程序}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 service call /reset std_srvs/srv/Empty '{}'
+ros2 run demo_cpp_topic turtle_circle
+\end{lstlisting}
+\end{BookPanel}
+
+若第一行报 \code{The passed service type is invalid}，先检查 \code{Empty} 与后面一对单引号之间的空格。空格把服务类型和请求内容分成两个参数。少了它，Bash 会把两者拼在一起。
+
+观察十几秒，看看小海龟能否绕回起点。B 没有输出时，可以从窗口里不断延长的白线判断它是否在运动。
+
+\paragraph{（3）从发布者读到定时器}
+打开 \code{turtle_circle.cpp}，先看构造函数。先找话题名，再找定时周期。这里给消息类型和回调函数分别取一个短名。
+
+\begin{BookPanel}{C++\quad 创建速度发布者，注册定时回调（改写）}{turtle\_circle.cpp}
+\begin{lstlisting}[style=bookSource,language=C++]
+using Twist = geometry_msgs::msg::Twist;
+publisher_ = create_publisher<Twist>("/turtle1/cmd_vel", 10);
+auto tick = std::bind(&TurtleCircle::timer_callback, this);
+timer_ = create_wall_timer(1000ms, tick);
+\end{lstlisting}
+\end{BookPanel}
+
+第一行给消息类型取了一个短名。第二行指定话题和队列深度，末尾的 10 表示最多保留最近 10 条消息。第三行把回调函数绑定到当前节点。决定发送频率的是第四行的 \code{1000ms}，定时器每秒调用一次下面的函数。
+
+\begin{BookPanel}{C++\quad 给定前进和转弯的速度（改写）}{turtle\_circle.cpp}
+\begin{lstlisting}[style=bookSource,language=C++]
+void timer_callback()
+{
+  geometry_msgs::msg::Twist speed;
+  speed.linear.x = 1.0;
+  speed.angular.z = 0.5;
+  publisher_->publish(speed);
+}
+\end{lstlisting}
+\end{BookPanel}
+
+前进速度和转弯速度装在同一条消息里。小海龟一边向前走，一边逆时针转向。即使它已经绕了一整圈，下一次回调仍会发出相同的指令。
+
+\begin{example}[转一圈要多久]
+若小海龟以线速度 $v=1.0$、角速度 $\omega=0.5\,\mathrm{rad/s}$ 做匀速圆周运动，轨迹半径和绕行一周的时间各是多少？
 \end{example}
 \begin{solution}
-按消息中的采样时刻计算，间隔是 $(8\,400\,000\,000-8\,000\,000\,000)/10^9=0.4$ 秒。敲命令花的时间会改变本机接收间隔，不改变我们填入的模拟采样间隔。不能用开发机的接收时刻直接减去设备单调时钟的读数来估算传输延迟。
+半径 $r=v/|\omega|=2$，转一周需要 $T=2\pi/|\omega|\approx12.57\,\mathrm{s}$。从小海龟开始移动时计时。定时器首次触发前的等待时间不计入绕行时间。
 \end{solution}
 
-\subsection{把目标送回另一个终端}
+在 B 按 \code{Ctrl+C} 结束画圆程序，等小海龟停下。源码末尾的 \code{turtle_square} 是节点名，运行时使用的可执行文件名仍是 \code{turtle_circle}。画圆程序一直按固定周期给出相同的速度。即使小海龟偏离了预想的轨迹，这段程序也无从得知。怎样才能让它自己判断还要走多远？
 
-回到章首。动臂最近一次读数是 $12.5^\circ$，操作员希望它到 $13.0^\circ$。假设屏幕上的模拟指针每次最多走 $0.3^\circ$，第一步该把目标放在哪里？请先写下答案，再在终端 A 等待目标。
+\subsection{订阅位姿，让小海龟走到指定位置}
 
-\begin{BookPanel}{终端 A\quad 接收一次模拟目标}{Bash}
+\paragraph{（1）看一看速度由谁决定}
+把目标设在 $(1,1)$，这正是 \code{turtle_control.cpp} 中给定的目标。程序订阅位姿，每收到一条消息，就根据当前位置和朝向重新计算速度。沿着图~\ref{fig:04-01-flow} 中的箭头走一圈，就能看出下一条指令怎样受到上一次运动结果的影响。
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\small,box/.style={draw=structurecolor,rounded corners=3pt,fill=structurecolor!5,minimum width=3.2cm,minimum height=1.9cm,align=center}]
+\node[box] (sim) at (0,0) {仿真器\\\texttt{/turtlesim}};
+\node[box] (ctrl) at (10,0) {控制节点\\\texttt{/turtle\_controller}};
+\draw[->,>=stealth,thick,structurecolor] (1.6,.47) -- node[above]{\texttt{/turtle1/pose}} node[below]{位姿 \texttt{Pose}} (8.4,.47);
+\draw[<-,>=stealth,thick,main] (1.6,-.47) -- node[below]{\texttt{/turtle1/cmd\_vel}} node[above]{速度 \texttt{Twist}} (8.4,-.47);
+\end{tikzpicture}
+\caption{仿真器与控制节点之间的消息流向}
+\label{fig:04-01-flow}
+\end{figure}
+
+\begin{BookPanel}{终端 B\quad 从窗口中央出发，向目标点运动}{Bash}
 \begin{lstlisting}[style=bookCommand]
-ros2 topic echo /joule0_lab/target41 std_msgs/msg/Float64 --once
+ros2 service call /reset std_srvs/srv/Empty '{}'
+ros2 run demo_cpp_topic turtle_control
 \end{lstlisting}
 \end{BookPanel}
 
-A 暂时没有输出，因为它正在等 B 发送目标。下面的程序把 $12.5^\circ$ 写成固定输入，便于复算。它不会自动读取刚才监测节点接收的角度。确认 B 已退出监测程序，再在 B 执行。
+先看小海龟的朝向，再看 B 中不断打印的坐标。开始时，小海龟在原地转向，坐标几乎不变。接着它向左下方前进，越靠近目标，走得越慢。停下来以后，B 为什么还在打印坐标？
 
-\begin{BookPanel}{终端 B\quad 发布限幅后的目标}{Bash}
+在构造函数中找到 \code{create_subscription}。它把 \code{/turtle1/pose} 上的消息交给位姿回调。每收到一条位姿，回调就先打印当前位置，再判断下一步怎样走。停车只改变了速度，仿真器仍在发布位姿，因而回调会继续执行。
+
+\paragraph{（2）对照代码解释这三个阶段}
+打开 \code{turtle_control.cpp}，找到位姿回调函数 \code{on_pose_received_}。它先创建一条各分量为零的速度消息，再算出到目标的距离 \code{distance} 和目标方向与当前朝向之差 \code{angle}。把判断条件展开，可以写成下面的形式。
+
+\begin{BookPanel}{C++\quad 根据距离和方向选择速度（改写）}{turtle\_control.cpp}
+\begin{lstlisting}[style=bookSource,language=C++]
+geometry_msgs::msg::Twist message;
+const double turn = std::abs(angle);
+if (distance > 0.1 && turn > 0.2) {
+  message.angular.z = turn;
+} else if (distance > 0.1) {
+  message.linear.x = std::min(max_speed_, k_ * distance);
+}
+velocity_publisher_->publish(message);
+\end{lstlisting}
+\end{BookPanel}
+
+距离大于 $0.1$ 时，先判断方向。角度差的绝对值超过 $0.2\,\mathrm{rad}$，程序只设置角速度，小海龟原地转向。注意原例把绝对值直接赋给角速度，所以它转向时总是沿正方向转，不一定走最短的转向路径。
+
+方向对准后，程序只给线速度。取比例系数 \code{k_} 为 1，速度上限 \code{max_speed_} 为 3。离目标还有 5 个单位时，线速度被限制为 3。只剩 0.5 个单位时，线速度便降为 0.5。
+
+距离小于或等于 $0.1$ 时，两个分支的条件都不成立。此时程序仍会执行最后一行，把这次回调中新建的零速度消息发出去。
+
+\paragraph{（3）用位姿检验是否到达}
+等坐标稳定后，在 B 按 \code{Ctrl+C} 停止控制程序，保留 A。回到命令提示符后再读取一条位姿。
+
+\begin{BookPanel}{终端 B\quad 读取停止后的位姿}{Bash}
 \begin{lstlisting}[style=bookCommand]
-python3 examples/chapter04/target41.py
+ros2 topic echo /turtle1/pose --once
 \end{lstlisting}
 \end{BookPanel}
 
-终端 B 打印 \code{sent 12.8 deg}，A 收到 \code{data: 0.2234021442552742}，换算后也是 $12.8^\circ$。若 B 显示 \code{no subscriber}，请检查 A 是否在订阅、两端通信域是否相同。
+下面是图~\ref{fig:04-01-runs} 右图所示实验的最终读数。每次运行的停止位置可能略有不同。
 
-打开程序，找到 \code{limit_step}。函数先检查三个输入都是有限数，步长为正，随后只用两行就能处理两个方向的变化。
-
-\begin{BookPanel}{Python\quad 限制单步变化量}{target41.py}
-\begin{lstlisting}[style=bookSource]
-delta = max(-step, min(step, target - current))
-return current + delta
+\begin{BookPanel}{输出\quad 到达目标附近后的位姿}{终端}
+\begin{lstlisting}[style=bookOutput]
+x: 0.9931405186653137
+y: 1.0890833139419556
+theta: -1.7099816799163818
+linear_velocity: 0.0
+angular_velocity: 0.0
 \end{lstlisting}
 \end{BookPanel}
 
-目标比读数高 $0.5^\circ$，内层的 \code{min} 把增量压到 $0.3^\circ$。若目标改为 $12.0^\circ$，外层的 \code{max} 把负增量限制在 $-0.3^\circ$，第一步到 $12.2^\circ$。若目标只差 $0.1^\circ$，两层运算都会保留原来的差值。这里的步长只控制屏幕上模拟指针的变化量。
+小海龟停住了，可是 $y$ 坐标还大于 1。把前两行代入程序使用的距离公式：
+\[
+ d=\sqrt{(1-x)^2+(1-y)^2}
+   \approx\sqrt{0.00686^2+(-0.08908)^2}
+   \approx 0.08935<0.1 .
+\]
+这次 $d\leq 0.1$，两项速度也都是零，符合程序的停车条件。若只看速度，刚启动时的小海龟也静止不动。若只看横坐标，又会漏掉纵向偏差。请用自己的数据算一次，再在 A 按 \code{Ctrl+C} 退出仿真器。
 
-主函数发现订阅者后把结果换成弧度，填入 \code{data} 并发布一次。A 收到目标，能说明动臂已经转到 $12.8^\circ$ 吗？请沿图~\ref{fig:04-01-flow} 上方的箭头找一找，还缺哪条消息。
+\subsection{对照两条轨迹，辨认开环与闭环}
 
-\paragraph{两个窗口都没动静，先看哪一个}
-先看看哪个窗口已经回到命令提示符。若 A 刚执行了接收目标的命令，B 还没有运行发布程序，A 安静地等着是正常的。若 B 在等关节状态，A 却已经回到命令提示符，就要看看状态发布者是否还在。表~\ref{tab:04-01-troubleshoot} 汇总了这次实验中容易遇到的几种情况。
+\begin{figure}[H]
+\centering
+\begin{minipage}[t]{0.44\linewidth}\centering
+\includegraphics[width=.88\linewidth]{chapters/chapter04/images/ch04_s01_circle.png}\\[3pt]
+（a）固定速度画圆
+\end{minipage}\hspace{0.035\linewidth}%
+\begin{minipage}[t]{0.44\linewidth}\centering
+\includegraphics[width=.88\linewidth]{chapters/chapter04/images/ch04_s01_goal.png}\\[3pt]
+（b）根据位姿驶向 $(1,1)$
+\end{minipage}
+\caption{同一起点下两次小海龟仿真的轨迹}
+\label{fig:04-01-runs}
+\end{figure}
 
-\begin{troubleshoottable}{双终端实验中的常见问题}{tab:04-01-troubleshoot}
-B 找不到 \code{rclpy} & 新窗口未加载 Jazzy，或 Python 环境不对 & \code{which python3} & 在 B 重做第 4.1.1 节第（1）步，确认出现 \code{rclpy OK}\\
-B 的监测程序一直没有输出 & A 已停止发布，或两端没有互相发现 & \code{ros2 topic info /joule0_lab/state41} & 查发布者数量，再核对 A、B 的通信域和话题名\\
-测频时先出现警告 & 工具启动时还未发现话题类型 & \code{ros2 topic hz "$T"} & 若随后有连续统计值，继续实验。否则查发布端\\
-B 显示 \code{no subscriber} & A 没有订阅目标，或两端尚未匹配 & \code{ros2 topic info /joule0_lab/target41} & 先让 A 等待目标，发现订阅者后再运行 B 的发布程序\\
+左图的白线已经闭合，程序却不知道自己画完了一圈。右图的白线没有闭合，控制节点却能根据位姿判断何时停车。判断控制方式时，要看运动结果有没有参与下一条指令的计算。
+
+\begin{table}[H]
+\centering
+\caption{画圆程序与定点程序的控制方式}
+\label{tab:04-01-control}
+\begin{tabularx}{\linewidth}{L{.21\linewidth}YY}
+\toprule
+比较项目 & 画圆（开环控制） & 定点（闭环控制）\\
+\midrule
+回调由谁触发 & 定时器到时 & 收到新的位姿消息\\
+速度怎样确定 & 每次给出相同的线速度和角速度 & 根据方向偏差和距离重新计算\\
+怎样结束运动 & 人工停止程序，等待仿真器停车 & 距离不超过 $0.1$ 时发布零速度\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\clearpage
+\subsection{实验排查与练习}
+
+\paragraph{（1）从哪一行开始查}
+回想本次实验，B 中有两种提示容易混淆。看到 \code{Exit 124}，先看它后面跟的是哪条命令。看到 \code{The passed service type is invalid}，先看刚才输入的服务类型是否正确。这两种情况都不需要重新编译。
+
+\begin{troubleshoottable}{两个终端中常见的问题}{tab:04-01-troubleshoot}
+测频后出现 \code{Exit 124} & 后台命令到了设定的结束时间 & \code{ros2 topic info /turtle1/pose} & 两项任务结束后确认订阅者数回到 0\\
+复位时提示服务类型无效 & 类型与请求之间漏了空格 & \code{ros2 service type /reset} & 确认类型为 \code{std_srvs/srv/Empty}，空一格再写请求\\
+B 看不到位姿话题 & A 已退出或通信域不同 & \code{ros2 topic list} & 确认仿真窗口还在，核对两端的域编号\\
+B 找不到 \code{rclpy} & 当前终端没有加载 Jazzy 或 Python 环境不匹配 & \code{which python3} & 退出其他虚拟环境，重新加载 Jazzy\\
+找不到示例包 & 构建失败或 B 未加载工作空间 & \code{ros2 pkg prefix demo_cpp_topic} & 检查构建结果，在 B 加载本节工作空间\\
+小海龟还在画圆 & 画圆程序仍在发布 & \code{ros2 topic info /turtle1/cmd_vel -v} & 停止画圆程序，复位后再启动控制程序\\
 \end{troubleshoottable}
 
-\paragraph{本节小结}
-话题名还在，发布者可能已经退出。消息每秒收到五条，采样时刻可能一次也没变。目标已经送达，动臂是否到位还得看新的状态消息。排查时分别查看端点数量、采样时间和关节读数。
+\FloatBarrier
+\paragraph{（2）根据读数判断是否到达}
+两名同学都看到小海龟停了下来，线速度和角速度也都是零。一人读到的位置为 $(1.08,1.08)$，另一人读到的位置为 $(0.94,1.06)$。目标仍是 $(1,1)$，允许的距离误差仍为 $0.1$。哪一只小海龟满足到达条件？
 
-\paragraph{思考}
-同一话题上，一个窗口有读数，另一个一直在等。你会先查什么？
+先分别算出横、纵坐标的偏差，再计算到目标的直线距离。第一组两个方向的偏差都只有 $0.08$，合起来的距离却约为 $0.113$。第二组的距离约为 $0.085$。只有第二组满足到达条件。
+
+\paragraph{（3）想一想}
+画圆程序和定点程序都能向同一话题发布速度。若把定点程序的位姿订阅去掉，原程序中负责发布速度的回调函数还会被触发吗？再想一步，若发布者和订阅者都在运行，话题名称和消息类型也相同，订阅者就一定能收到消息吗？
 \endgroup
