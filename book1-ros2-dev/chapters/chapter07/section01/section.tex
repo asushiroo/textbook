@@ -48,11 +48,11 @@
 
 \subsection{沿着一条消息追查时间戳}
 
-\begin{boundarybox}[附录 C 接口边界说明：实验数据的来源]
-本章沿用第 5、6 章的 Ubuntu 24.04、ROS~2 Jazzy 和 Python 3.12 教学环境。滑块实验使用第 5 章模型。\code{demo07} 由随章程序生成。IMU 和里程计的采样时刻由本节程序设定，用于比较时间同步策略。关节名和接口配置用于教学。报告中应分别标明数据来源，不把算例数值当作 Joule~0 实测参数。
+\begin{boundarybox}[本节实验数据的来源]
+本节用 Python 3 生成两列采样时刻，比较不同的同步策略。关节角与帧标记用于演算，不代表 Joule~0 真机测量结果。ROS~2 命令以 Jazzy 为例。
 \end{boundarybox}
 
-打开第 5 章的状态适配程序 \code{joule0_state_adapter.py}。在回调中可以找到下面两行。试着找一下，赋给输出消息的时间是从哪儿来的？
+下面是一段关节状态适配回调中的时间戳赋值代码。试着找一下，赋给输出消息的时间是从哪儿来的？
 
 \begingroup\tcbset{joule code panel/.append style={unbreakable}}
 \begin{BookPanel}{Python\quad 读取适配器时钟}{joule0\_state\_adapter.py}
@@ -95,7 +95,7 @@ ROS 时间（ROS Time） & 默认跟随系统时间。节点启用仿真时间�
 
 \code{use_sim_time} 是节点参数。在播放器发布 \code{/clock} 的同时，模型显示节点也要使用这只钟。只给一个节点设置参数，不能自动改变同一计算图中的其余节点。启用仿真时间但尚未收到首个时钟值时，ROS 时间可能为零；不要把零当成一次有效观测。
 
-\lab 在第 7.3 节的隔离环境中，等播放器启动后，另开一个已经加载相同环境的终端检查下列三项。
+\lab 在与真实设备断开的独立教学环境中，确认已有一个时钟发布者和使用仿真时间的 \code{robot_state_publisher} 节点后，另开一个已经加载相同环境的终端检查下列三项。
 \begingroup\tcbset{joule code panel/.append style={unbreakable}}
 \begin{BookPanel}{终端\quad 核对时钟来源和节点参数}{Bash}
 \begin{lstlisting}[style=bookCommand]

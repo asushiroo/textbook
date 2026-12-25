@@ -6,7 +6,8 @@
 
 | 图片编号 | 仓库相对路径 | 内容描述 | 已引用位置 | 入库日期 |
 |---|---|---|---|---|
-| *(暂无)* | — | 用户上传首张真机/实拍图后在此登记 | — | — |
+| 04-01-a | book1-ros2-dev/chapters/chapter04/images/ch04_s01_circle.png | 作者提供的 Jazzy 仿真截图（画圆，仅保留绘图区） | 4.1 | 2026-12-25 |
+| 04-01-b | book1-ros2-dev/chapters/chapter04/images/ch04_s01_goal.png | 作者提供的 Jazzy 仿真截图（定点，仅保留绘图区） | 4.1 | 2026-12-25 |
 
 ## 2. 待补拍 / 审阅占位图清单（`\missingfigure`）
 
