@@ -1,0 +1,390 @@
+\section{话题（Topic）发布/订阅与设备状态/控制指令流}
+\label{sec:04-01}
+
+% 本节各段均为短清单，标题与代码同页，配色和行号沿用共享模板。
+\begingroup
+\tcbset{joule code panel/.append style={unbreakable}}
+矿山沙盘旁的监视屏和远程操作台都要显示动臂角度。再接入一个记录程序，采集端需要把同一个角度多发一遍吗？我们先把一条读数从沙盘传到操作台，再看看增加一个订阅者会发生什么。
+
+\subsection{先让两个终端交换一条关节状态}
+
+请关闭设备桥接程序，在开发机上用 Ubuntu 24.04 LTS、ROS~2 Jazzy 和 Python 3.12 做本机实验。我们用标准消息 \code{sensor_msgs/msg/JointState} 模拟关节状态，无需连接真机。
+
+\paragraph{（1）把两个终端并排放好}
+在第一册根目录 \code{book1-ros2-dev} 打开两个 Bash 终端。左边的 A 代表设备，右边的 B 代表操作台。整个实验只用这两个窗口。记住它们各自代表谁，最后发送目标时，消息会沿相反方向传送。
+
+两边分别执行下面这组命令。即使两个窗口都在同一目录，也要各执行一次。
+
+\begin{BookPanel}{终端 A、B\quad 设置本机通信}{Bash}
+\begin{lstlisting}[style=bookCommand]
+source /opt/ros/jazzy/setup.bash
+echo "$ROS_DISTRO"
+python3 -c "import rclpy; print('rclpy OK')"
+export ROS_DOMAIN_ID=51
+export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+unset ROS_STATIC_PEERS
+T=/joule0_lab/state41
+M=sensor_msgs/msg/JointState
+\end{lstlisting}
+\end{BookPanel}
+
+两边都应看到 \code{jazzy} 和 \code{rclpy OK}。第一行让当前终端找到 ROS~2 的命令和 Python 模块。若看到 \code{ModuleNotFoundError: No module named 'rclpy'}，先在报错的窗口重新执行第一行，再试第三行。若仍失败，在该窗口用 \code{which python3} 检查是否误用了其他 Python 环境。
+
+我们把通信域设为 51，自动发现范围限制在本机，并清除静态发现地址。最后两行用 \code{T} 保存话题名，用 \code{M} 保存消息类型。中途换了窗口，就在新窗口重做这组设置。
+
+\paragraph{（2）在终端 A 发布}
+假设采集程序在第 8 秒读到了斗杆和动臂的位置。为了看清同一条观测被反复发送时会发生什么，先把采样时刻和两个角度都固定下来。
+
+\begin{BookPanel}{终端 A\quad 发布关节状态}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic pub -r 5 --qos-reliability best_effort "$T" "$M" \
+  "{header: {stamp: {sec: 8, nanosec: 0}},
+    name: [arm_joint, boom_joint], position: [0.663225, 0.218166]}"
+\end{lstlisting}
+\end{BookPanel}
+
+终端 A 会逐条打印发布记录。\texttt{-r 5} 让命令每秒发布 5 次。看着 \code{publishing} 后的编号不断增加，再看每条消息的 \texttt{stamp}。发布了 5 次，采样时刻变过几次？这里先让收发两端都用 \texttt{best\_effort}，下一节再改变它。\textbf{让 A 一直发布，直到第 4.1.4 节第（3）步再停。}
+
+\paragraph{（3）在终端 B 找到发布者}
+保持终端 A 运行，在终端 B 查询这个话题。先看话题名，再看谁在发布。
+
+\begin{BookPanel}{终端 B\quad 查看话题端点}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic list
+ros2 topic info -v "$T"
+\end{lstlisting}
+\end{BookPanel}
+
+第一条命令的输出中应有 \code{/joule0_lab/state41}。第二条命令用 \code{-v} 展开端点信息。下面摘录其中几行。
+
+\begin{BookPanel}{运行结果\quad 发布端信息}{JointState}
+\begin{lstlisting}[style=bookOutput]
+Type: sensor_msgs/msg/JointState
+Publisher count: 1
+Endpoint type: PUBLISHER
+  Reliability: BEST_EFFORT
+  History (Depth): UNKNOWN
+Subscription count: 0
+\end{lstlisting}
+\end{BookPanel}
+
+这里有一个发布者，使用 \code{JointState} 消息，提供的可靠性为 \code{BEST_EFFORT}。本次查询没有给出历史队列的具体深度，\code{UNKNOWN} 不能读成深度为零。最后一行的 0 则有明确含义，当前没有发现订阅者。刚才我们只是查询了话题。
+
+\paragraph{（4）读一条消息}
+在终端 B 中订阅一次。选项 \texttt{--once} 使命令在收到第一条消息后退出，终端 A 仍会继续发布。
+
+\begin{BookPanel}{终端 B\quad 订阅一次}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic echo "$T" "$M" --once --qos-reliability best_effort
+\end{lstlisting}
+\end{BookPanel}
+
+收到一条后，B 会回到命令提示符。先看输出中的四个数组。
+
+\begin{BookPanel}{运行结果\quad 关节名称与位置}{JointState}
+\begin{lstlisting}[style=bookOutput]
+name:
+- arm_joint
+- boom_joint
+position:
+- 0.663225
+- 0.218166
+velocity: []
+effort: []
+\end{lstlisting}
+\end{BookPanel}
+
+动臂（俗称大臂）的名称是 \texttt{boom\_joint}，在第二项，所以应取第二个数。转动关节位置用弧度表示。换算成操作员习惯的角度，得到 $0.218166\times180^\circ/\pi\approx12.5^\circ$。如果直接把读数后面加上度数符号，屏幕显示的就只有约 $0.22^\circ$。
+
+为什么速度和力矩两栏空着？回头看 A 的发布命令，里面只填了时间戳、名称和位置。对这两个转动关节，\code{velocity: []} 表示没有提供角速度，\code{velocity: [0.0, 0.0]} 才表示两个角速度都为零。力矩数组 \code{effort} 也可以留空。凡是提供了数据的数组，元素个数和顺序都要与 \code{name} 对应。
+
+\subsection{从一个发布者到多个订阅者}
+
+\paragraph{（1）先让读数滚动起来}
+在 B 中去掉 \code{--once}，再订阅同一个话题。
+
+\begin{BookPanel}{终端 B\quad 持续显示关节状态}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic echo "$T" "$M" --qos-reliability best_effort
+\end{lstlisting}
+\end{BookPanel}
+
+每出现一道 \code{---}，就读完了一条消息。看过几条后，\textbf{只在 B 按 Ctrl+C}。左边 A 的发布编号仍在增加。接下来我们要看一个订阅者退出时，另一个订阅者还能不能继续工作。
+
+\paragraph{（2）在一个窗口里观察两个订阅者}
+在 B 运行配套程序。它在同一个节点内创建两个订阅者，分别模拟监视屏和记录器。两个订阅者各有一个计数器，每收到一条消息就加 1。
+
+\begin{BookPanel}{终端 B\quad 同时接入监视屏和记录器}{Bash}
+\begin{lstlisting}[style=bookCommand]
+python3 examples/chapter04/fanout41.py
+\end{lstlisting}
+\end{BookPanel}
+
+等双方各收到至少三条消息，程序撤掉监视屏的订阅。记录器再收到三条后，程序打印第二次统计并自动退出。运行时只需观察，无需手动停止。
+
+\begin{BookPanel}{运行结果\quad 关闭监视屏前后}{fanout41.py}
+\begin{lstlisting}[style=bookOutput]
+subscriptions=2 display=3 recorder=3
+display stopped
+subscriptions=1 display=3 recorder=6
+\end{lstlisting}
+\end{BookPanel}
+
+把前后两行对着看。监视屏的计数停在 3，记录器却从 3 增到 6。两次打印之间，A 的发布命令没有变。若还有其他程序订阅这个话题，\code{subscriptions} 会把它们也算进去。两端建立连接的先后也会影响起始计数。判断实验是否成功，重点看监视屏停下后，记录器能否再多收三条。
+
+\begin{definition}{话题}{04-01-topic}
+话题（Topic）是 ROS 2 中按名称区分的消息通道。发布者向话题写入某一类型的消息，订阅者从该话题接收消息。一个话题可以有多个发布者和多个订阅者。两端要交换消息，还需满足类型和服务质量策略等匹配条件。
+\end{definition}
+
+图~\ref{fig:04-01-flow} 中，沿上方箭头看，一份状态可以供两个程序使用。沿下方箭头看，指令发布节点把控制目标发往设备。两个方向各用一个话题。在接口清单中，应分别记录它们的名称和消息类型。
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm, font=\small,
+  endpoint/.style={draw=structurecolor,rounded corners=2pt,fill=structurecolor!4,
+  minimum width=3.55cm,minimum height=.82cm},
+  flow/.style={->,>=stealth,line width=.85pt,main}]
+  \node[endpoint,minimum height=3.35cm,align=center] (dev) at (0,0) {Joule~0\\[3pt]设备端};
+  \node[endpoint] (mon) at (10,1.27) {记录器};
+  \node[endpoint] (cli) at (10,0) {监视屏};
+  \node[endpoint] (pub) at (10,-1.27) {指令发布节点};
+  \draw[flow] (1.78,1.27) -- node[above]{状态话题} (mon.west);
+  \draw[flow] (6.25,1.27) |- (cli.west);
+  \fill[main] (6.25,1.27) circle (1.6pt);
+  \draw[flow,structurecolor] (pub.west) -- node[above]{控制话题} (1.78,-1.27);
+\end{tikzpicture}
+\caption{设备状态与控制指令的传送方向（本机模拟）}
+\label{fig:04-01-flow}
+\end{figure}
+
+两个终端各自承担的任务见表~\ref{tab:04-01-direction}。现在读第一行。等到第 4.1.5 节，再按第二行把目标送回去。
+
+\begin{table}[htbp]
+\centering
+\caption{在开发机上模拟状态与目标的传送}
+\label{tab:04-01-direction}
+\small
+\begin{tabularx}{\linewidth}{C{.10\linewidth}L{.28\linewidth}YL{.16\linewidth}}
+\toprule
+方向 & 练习话题 & 消息类型 & 角度所在字段\\
+\midrule
+A 到 B & \code{/joule0_lab/state41} & \code{sensor_msgs/msg/JointState} & \code{position}\\
+B 到 A & \code{/joule0_lab/target41} & \code{std_msgs/msg/Float64} & \code{data}\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+两个话题都用弧度传送角度。状态消息中有多个关节位置，目标消息只用一个数表示动臂的目标角度。两个终端都在本机运行，接收目标的终端只显示数值。
+
+\subsection{把读数过程写进订阅回调}
+
+如果把取值语句写成 \texttt{msg.position[1]}，在这个例子里完全正确。不过，采集程序改了关节排列次序，程序还能读对吗？我们把刚才的关节名和位置抄在纸上，换个次序试试。
+
+\begin{example}[两条消息中的动臂角度]
+下面两行位置数组均以弧度为单位。若每次都取 \texttt{position[1]}，屏幕上会显示哪两个数？动臂角度实际改变了多少？
+\end{example}
+
+\begin{BookPanel}{示例数据\quad 两次采样的字段顺序}{JointState}
+\begin{lstlisting}[style=bookOutput]
+name:     [arm_joint, boom_joint]
+position: [0.663225, 0.218166]
+
+name:     [boom_joint, arm_joint]
+position: [0.221657, 0.663225]
+\end{lstlisting}
+\end{BookPanel}
+
+\begin{solution}
+取下标 1，先后读到 $0.218166$ 和 $0.663225$ 弧度，换算得 $12.5^\circ$ 和 $38.0^\circ$。第二次读到的是斗杆角度。沿着 \code{boom_joint} 找，第二次应取下标 0。动臂转过的角度约为 $(0.221657-0.218166)\times180^\circ/\pi\approx0.2^\circ$。
+\end{solution}
+
+在第一册根目录打开 \code{examples/chapter04/watch41.py}。先看其中只负责取值的函数。
+
+\begin{BookPanel}{Python\quad 按关节名读取动臂角度}{watch41.py}
+\begin{lstlisting}[style=bookSource]
+from math import degrees, isfinite
+
+def read_boom(msg):
+    names, positions = msg.name, msg.position
+    if len(names) != len(positions) or len(set(names)) != len(names):
+        return None
+    if 'boom_joint' not in names:
+        return None
+    angle = positions[names.index('boom_joint')]
+    return degrees(angle) if isfinite(angle) else None
+\end{lstlisting}
+\end{BookPanel}
+
+第一道检查防止名称与位置对不齐，或同一个名称指向两个位置。标准消息允许位置数组为空，但这时显示程序取不到角度。第二道检查确认这一帧确实含有动臂。最后才查下标、取值、检查数值是否有限，并用 \texttt{degrees} 换算单位。读不到时返回 \texttt{None}，因为 $0^\circ$ 本身也可以是有效读数。
+
+\paragraph{把函数接到话题上}
+程序的 \texttt{main()} 先初始化 \texttt{rclpy}，创建名为 \texttt{watch41} 的节点，再登记回调。下面这两行把消息类型、练习话题、回调函数和接收策略连在一起。
+
+\begin{BookPanel}{Python\quad 登记订阅回调}{watch41.py}
+\begin{lstlisting}[style=bookSource]
+node.create_subscription(JointState, '/joule0_lab/state41',
+                         observe, qos_profile_sensor_data)
+\end{lstlisting}
+\end{BookPanel}
+
+进入 \texttt{rclpy.spin(node)} 后，每取到一条消息，执行器就可以调用 \texttt{observe}。回调先用 \texttt{read\_boom} 读角度，再把 \texttt{header.stamp} 中的秒和纳秒合成一个整数。练习只使用一个模拟数据源，约定时间戳为正，且每次新采样都严格递增。换数据源或重置模拟时钟后要重新建立基准。
+
+\begin{BookPanel}{Python\quad 比较相邻观测的时间戳}{watch41.py}
+\begin{lstlisting}[style=bookSource]
+if last is None:
+    state = 'first'
+elif ns > last:
+    state = 'new'
+elif ns == last:
+    state = 'repeat'
+else:
+    print('time reversed: check source and restart', flush=True)
+    return
+last = ns
+\end{lstlisting}
+\end{BookPanel}
+
+这里的 \texttt{last} 保留上一次通过检查的时间戳。第一次没有比较对象，先记为 \texttt{first}。时间戳增大时标记为 \texttt{new}，相同时标记为 \texttt{repeat}。若时间戳回退，回调提前返回，保留原来的基准。此时要核对消息来源、时钟和到达次序，不能把迟到的旧样本当成新姿态。
+
+\subsection{实践：角度没变，观测更新了吗}
+
+\paragraph{（1）检查接收频率}
+先看左边 A 的发布编号是否仍在增加。若刚才误停了 A，在 A 重新执行第 4.1.1 节第（2）步的发布命令。然后在 B 测量接收频率。
+
+\begin{BookPanel}{终端 B\quad 测量消息接收频率}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic hz "$T"
+\end{lstlisting}
+\end{BookPanel}
+
+这条命令也会创建一个订阅者。等 B 打印几组统计后，\textbf{只在 B 按 Ctrl+C}。下面是一次实验中的一组数据。
+
+\begin{BookPanel}{运行结果\quad 接收频率与间隔}{ros2 topic hz}
+\begin{lstlisting}[style=bookOutput]
+average rate: 5.031
+    min: 0.180s max: 0.200s std dev: 0.00487s window: 16
+\end{lstlisting}
+\end{BookPanel}
+
+这一次，工具用 16 个相邻接收间隔计算出平均频率 $5.031\,\mathrm{Hz}$。最短间隔为 180 毫秒，最长为 200 毫秒，标准差为 4.87 毫秒。设定的发送周期是 $1/5=0.2$ 秒，实际到达间隔会有波动。读数接近 $5\,\mathrm{Hz}$，能说明动臂位置每秒重新采集了五次吗？
+
+有时第一组统计前会出现 \code{does not appear to be published yet}。查询开始时，工具可能还没发现话题类型。若随后连续出现统计值，说明工具已收到消息。若一直没有统计值，在 B 按 Ctrl+C，再用 \code{ros2 topic info "$T"} 查看发布者数量。
+
+\paragraph{（2）检查观测时间戳}
+让 A 继续发布，在 B 启动监测节点。这次先不要按 Ctrl+C。
+
+\begin{BookPanel}{终端 B\quad 启动动臂监测节点}{Bash}
+\begin{lstlisting}[style=bookCommand]
+python3 examples/chapter04/watch41.py
+\end{lstlisting}
+\end{BookPanel}
+
+程序在每次回调时打印观测时刻和动臂角度。先比较开头两行。
+
+\begin{BookPanel}{运行结果\quad 同一观测到达两次}{watch41.py}
+\begin{lstlisting}[style=bookOutput]
+first t=8000000000 boom=12.5 deg
+repeat t=8000000000 boom=12.5 deg
+\end{lstlisting}
+\end{BookPanel}
+
+\texttt{first} 表示接收到了第一条有效样本。第二条消息虽晚到约 $0.2$ 秒，观测时间戳仍是 $8\,000\,000\,000$ 纳秒，程序把它标为 \texttt{repeat}。若没有输出，先查 A 是否仍在发布，再查通信域与消息类型。
+
+\paragraph{（3）停掉发布者，看看话题还在不在}
+等 B 连续显示 \code{repeat}，这次\textbf{只在 A 按 Ctrl+C}。B 不再刷新，却没有回到命令提示符。保持 B 运行，等几秒钟后，在已经空出来的 A 中查询。
+
+\begin{BookPanel}{终端 A\quad 发布停止后查询话题}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic info "$T"
+\end{lstlisting}
+\end{BookPanel}
+
+先看下面两行。在只有本节监测节点订阅的情况下，会看到这样的计数。
+
+\begin{BookPanel}{运行结果\quad 仍有订阅者在等待}{ros2 topic info}
+\begin{lstlisting}[style=bookOutput]
+Publisher count: 0
+Subscription count: 1
+\end{lstlisting}
+\end{BookPanel}
+
+B 仍在订阅，所以话题名还查得到。发布者数却是 0，B 只能继续等。即使看到的是三个订阅者，结论也一样。以后遇到程序没有报错又不打印数据，先查发布者数量。若刚停止发布时仍显示 1，稍等片刻再查。
+
+\paragraph{（4）交换关节顺序，只发一次}
+不用重启 B。我们在 A 把名称和对应位置一起调换顺序，把模拟采样时刻改为第 $8.4$ 秒。两个关节各自的角度都保持不变。
+
+\begin{BookPanel}{终端 A\quad 交换关节顺序并更新采样时刻}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic pub --once --qos-reliability best_effort "$T" "$M" \
+  "{header: {stamp: {sec: 8, nanosec: 400000000}},
+    name: [boom_joint, arm_joint], position: [0.218166, 0.663225]}"
+\end{lstlisting}
+\end{BookPanel}
+
+这次动臂排在第一位。先看终端 B 多出的一行，再按 Ctrl+C 结束订阅。
+
+\begin{BookPanel}{运行结果\quad 换序后的新观测}{watch41.py}
+\begin{lstlisting}[style=bookOutput]
+new t=8400000000 boom=12.5 deg
+\end{lstlisting}
+\end{BookPanel}
+
+标记 \code{new} 说明这次采样比上一条晚。两次都读到 $12.5^\circ$，说明按名称取值经受住了换序检验。
+
+
+\begin{example}[哪一段时间可以相减]
+终端 B 上的两次有效观测相隔多久？如果你花了 10 秒才敲完第二条发布命令，答案会改变吗？
+\end{example}
+\begin{solution}
+按消息中的采样时刻计算，间隔是 $(8\,400\,000\,000-8\,000\,000\,000)/10^9=0.4$ 秒。敲命令花的时间会改变本机接收间隔，不改变我们填入的模拟采样间隔。不能用开发机的接收时刻直接减去设备单调时钟的读数来估算传输延迟。
+\end{solution}
+
+\subsection{把目标送回另一个终端}
+
+回到章首。动臂最近一次读数是 $12.5^\circ$，操作员希望它到 $13.0^\circ$。假设屏幕上的模拟指针每次最多走 $0.3^\circ$，第一步该把目标放在哪里？请先写下答案，再在终端 A 等待目标。
+
+\begin{BookPanel}{终端 A\quad 接收一次模拟目标}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic echo /joule0_lab/target41 std_msgs/msg/Float64 --once
+\end{lstlisting}
+\end{BookPanel}
+
+A 暂时没有输出，因为它正在等 B 发送目标。下面的程序把 $12.5^\circ$ 写成固定输入，便于复算。它不会自动读取刚才监测节点接收的角度。确认 B 已退出监测程序，再在 B 执行。
+
+\begin{BookPanel}{终端 B\quad 发布限幅后的目标}{Bash}
+\begin{lstlisting}[style=bookCommand]
+python3 examples/chapter04/target41.py
+\end{lstlisting}
+\end{BookPanel}
+
+终端 B 打印 \code{sent 12.8 deg}，A 收到 \code{data: 0.2234021442552742}，换算后也是 $12.8^\circ$。若 B 显示 \code{no subscriber}，请检查 A 是否在订阅、两端通信域是否相同。
+
+打开程序，找到 \code{limit_step}。函数先检查三个输入都是有限数，步长为正，随后只用两行就能处理两个方向的变化。
+
+\begin{BookPanel}{Python\quad 限制单步变化量}{target41.py}
+\begin{lstlisting}[style=bookSource]
+delta = max(-step, min(step, target - current))
+return current + delta
+\end{lstlisting}
+\end{BookPanel}
+
+目标比读数高 $0.5^\circ$，内层的 \code{min} 把增量压到 $0.3^\circ$。若目标改为 $12.0^\circ$，外层的 \code{max} 把负增量限制在 $-0.3^\circ$，第一步到 $12.2^\circ$。若目标只差 $0.1^\circ$，两层运算都会保留原来的差值。这里的步长只控制屏幕上模拟指针的变化量。
+
+主函数发现订阅者后把结果换成弧度，填入 \code{data} 并发布一次。A 收到目标，能说明动臂已经转到 $12.8^\circ$ 吗？请沿图~\ref{fig:04-01-flow} 上方的箭头找一找，还缺哪条消息。
+
+\paragraph{两个窗口都没动静，先看哪一个}
+先看看哪个窗口已经回到命令提示符。若 A 刚执行了接收目标的命令，B 还没有运行发布程序，A 安静地等着是正常的。若 B 在等关节状态，A 却已经回到命令提示符，就要看看状态发布者是否还在。表~\ref{tab:04-01-troubleshoot} 汇总了这次实验中容易遇到的几种情况。
+
+\begin{troubleshoottable}{双终端实验中的常见问题}{tab:04-01-troubleshoot}
+B 找不到 \code{rclpy} & 新窗口未加载 Jazzy，或 Python 环境不对 & \code{which python3} & 在 B 重做第 4.1.1 节第（1）步，确认出现 \code{rclpy OK}\\
+B 的监测程序一直没有输出 & A 已停止发布，或两端没有互相发现 & \code{ros2 topic info /joule0_lab/state41} & 查发布者数量，再核对 A、B 的通信域和话题名\\
+测频时先出现警告 & 工具启动时还未发现话题类型 & \code{ros2 topic hz "$T"} & 若随后有连续统计值，继续实验。否则查发布端\\
+B 显示 \code{no subscriber} & A 没有订阅目标，或两端尚未匹配 & \code{ros2 topic info /joule0_lab/target41} & 先让 A 等待目标，发现订阅者后再运行 B 的发布程序\\
+\end{troubleshoottable}
+
+\paragraph{本节小结}
+话题名还在，发布者可能已经退出。消息每秒收到五条，采样时刻可能一次也没变。目标已经送达，动臂是否到位还得看新的状态消息。排查时分别查看端点数量、采样时间和关节读数。
+
+\paragraph{思考}
+同一话题上，一个窗口有读数，另一个一直在等。你会先查什么？
+\endgroup
