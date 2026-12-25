@@ -1,0 +1,99 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <!-- Teaching baseline parameters for Joule 0 (verify against Appendix C hardware manual) -->
+  <xacro:property name="base_height" value="0.090"/>
+  <xacro:property name="chassis_len" value="0.280"/>
+  <xacro:property name="chassis_wid" value="0.180"/>
+  <xacro:property name="chassis_hgt" value="0.050"/>
+
+  <xacro:property name="track_len" value="0.340"/>
+  <xacro:property name="track_wid" value="0.055"/>
+  <xacro:property name="track_hgt" value="0.075"/>
+  <xacro:property name="track_offset_y" value="0.118"/>
+
+  <xacro:property name="turret_z_offset" value="0.045"/>
+  <xacro:property name="turret_radius" value="0.088"/>
+  <xacro:property name="turret_hgt" value="0.065"/>
+
+  <xacro:property name="boom_mount_x" value="0.060"/>
+  <xacro:property name="boom_mount_z" value="0.055"/>
+  <xacro:property name="boom_length" value="0.220"/>
+  <xacro:property name="arm_length" value="0.160"/>
+  <xacro:property name="bucket_length" value="0.080"/>
+
+  <!-- Shared visualization materials -->
+  <material name="joule_navy">
+    <color rgba="0.09 0.24 0.33 1.0"/>
+  </material>
+  <material name="joule_amber">
+    <color rgba="0.86 0.62 0.14 1.0"/>
+  </material>
+  <material name="joule_dark">
+    <color rgba="0.18 0.20 0.22 1.0"/>
+  </material>
+  <material name="joule_teal">
+    <color rgba="0.08 0.46 0.40 1.0"/>
+  </material>
+
+  <!-- Box inertia helper macro -->
+  <xacro:macro name="box_inertial" params="mass x y z ox:=0 oy:=0 oz:=0">
+    <inertial>
+      <origin xyz="${ox} ${oy} ${oz}" rpy="0 0 0"/>
+      <mass value="${mass}"/>
+      <inertia
+        ixx="${mass * (y*y + z*z) / 12.0}" ixy="0.0" ixz="0.0"
+        iyy="${mass * (x*x + z*z) / 12.0}" iyz="0.0"
+        izz="${mass * (x*x + y*y) / 12.0}"/>
+    </inertial>
+  </xacro:macro>
+
+  <!-- Cylinder inertia helper macro -->
+  <xacro:macro name="cylinder_inertial" params="mass radius length ox:=0 oy:=0 oz:=0">
+    <inertial>
+      <origin xyz="${ox} ${oy} ${oz}" rpy="0 0 0"/>
+      <mass value="${mass}"/>
+      <inertia
+        ixx="${mass * (3*radius*radius + length*length) / 12.0}" ixy="0.0" ixz="0.0"
+        iyy="${mass * (3*radius*radius + length*length) / 12.0}" iyz="0.0"
+        izz="${mass * radius * radius / 2.0}"/>
+    </inertial>
+  </xacro:macro>
+
+  <!-- Crawler track visual & collision macro -->
+  <xacro:macro name="crawler_track" params="prefix reflect">
+    <visual>
+      <origin xyz="0 ${reflect * track_offset_y} -0.052" rpy="0 0 0"/>
+      <geometry>
+        <box size="${track_len} ${track_wid} ${track_hgt}"/>
+      </geometry>
+      <material name="joule_dark"/>
+    </visual>
+    <collision>
+      <origin xyz="0 ${reflect * track_offset_y} -0.052" rpy="0 0 0"/>
+      <geometry>
+        <box size="${track_len} ${track_wid} ${track_hgt}"/>
+      </geometry>
+    </collision>
+  </xacro:macro>
+
+  <!-- Articulated arm link macro (origin at proximal hinge, extends along +x) -->
+  <xacro:macro name="excavator_segment" params="name length width height mass material_name">
+    <link name="${name}">
+      <visual>
+        <origin xyz="${length / 2.0} 0 0" rpy="0 0 0"/>
+        <geometry>
+          <box size="${length} ${width} ${height}"/>
+        </geometry>
+        <material name="${material_name}"/>
+      </visual>
+      <collision>
+        <origin xyz="${length / 2.0} 0 0" rpy="0 0 0"/>
+        <geometry>
+          <box size="${length} ${width} ${height}"/>
+        </geometry>
+      </collision>
+      <xacro:box_inertial mass="${mass}" x="${length}" y="${width}" z="${height}"
+                          ox="${length / 2.0}" oy="0" oz="0"/>
+    </link>
+  </xacro:macro>
+</robot>

@@ -1,0 +1,140 @@
+% =========================================================================
+\section{本章综合实践：一键编排、故障注入与通信安全验收}
+\label{sec:06-06}
+
+本节把前五节拆解过的系统编排、域与命名空间隔离、链路诊断、多源仲裁和安全门串成一套完整的动手实验：\textbf{一键拉起整套通信安全栈，依次注入多源冲突指令、模拟操作台断网并触发软件急停，实测验证仲裁切换、速度限幅与失联锁存停机机制。}整套演练请先在无真机（或真机空载安全悬空）状态下全部跑通，再对照 Joule~0 实机接口手册核验原生话题与安全限幅后对接真实执行链路。
+
+\subsection{实验准备与环境核验}
+
+在拉起任何 ROS~2 节点之前，先跑一遍 \code{joule0_bringup} 自带的纯 Python 离线单元测试，确认仲裁、安全状态机和链路统计三个核心模块 100\% 通过，随后构建工作空间并配置本小组专属隔离域：
+
+\begin{BookPanel}{终端 A\quad 运行核心单元测试并准备隔离环境}{Bash}
+\begin{lstlisting}[style=bookCommand]
+cd ~/book1-ros2-dev/examples/ros2_ws/src/joule0_bringup
+python3 -m unittest discover -s test -v
+
+cd ~/book1-ros2-dev/examples/ros2_ws
+colcon build --packages-select joule0_description joule0_bringup --symlink-install
+source install/local_setup.bash
+export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+export ROS_DOMAIN_ID=46
+\end{lstlisting}
+\end{BookPanel}
+
+\begin{BookPanel}{运行结果\quad 离线单元测试回归全部通过摘录}{Console}
+\begin{lstlisting}[style=bookOutput]
+test_override_breaks_holdoff_immediately ... ok
+test_priority_preemption_and_release_holdoff ... ok
+test_nominal_degraded_and_stale ... ok
+test_unsynchronized_clock_warning ... ok
+test_boot_latch_arm_clamp_disconnect_and_reset ... ok
+test_estop_and_nan_rejection ... ok
+----------------------------------------------------------------------
+Ran 6 tests in 0.001s
+
+OK
+\end{lstlisting}
+\end{BookPanel}
+
+确认 6 条用例全部 \code{ok} 后，再进入下面的分阶段真机/离线联调（注意：后续新开的终端 B、终端 C 必须导出完全相同的 \code{ROS_AUTOMATIC_DISCOVERY_RANGE} 与 \code{ROS_DOMAIN_ID}，并先执行 \code{source install/local_setup.bash}）。
+
+\subsection{分阶段实验步骤}
+
+\begin{enumerate}
+  \item \textbf{阶段 A：一键启动安全栈并核验上电默认锁存。}在终端 A 启动实验台配置档（若本机已配好第 5 章模型且带桌面环境，可附加 \code{use_description:=true use_rviz:=true} 同步联动）；在终端 B 读取初始安全状态与输出速度，确认系统上电停留在 \code{LATCHED_STOP} 且速度全零。
+  \begin{BookPanel}{终端 A\quad 一键拉起第 6 章完整通信安全栈}{Bash}
+  \begin{lstlisting}[style=bookCommand]
+ros2 launch joule0_bringup joule0_system.launch.py \
+  robot_ns:=joule0 profile:=lab_bench enable_mock_sources:=true
+  \end{lstlisting}
+  \end{BookPanel}
+  \begin{BookPanel}{终端 B\quad 核验初始锁存状态与零速输出}{Bash}
+  \begin{lstlisting}[style=bookCommand]
+ros2 topic echo /joule0/safety/status --qos-durability transient_local --once
+ros2 topic echo /joule0/cmd/safe_joint_vel --once
+  \end{lstlisting}
+  \end{BookPanel}
+
+  \item \textbf{阶段 B：验证三条件显式复位（非零拒复 $\to$ 归零解锁）。}故意在开启 \code{mock_auto_cmd}（非零指令活跃）的情况下调用复位服务，观察系统明确拒绝；随后关闭运动源、等待上游超时归零，再次复位成功进入 \code{NORMAL}。
+  \begin{BookPanel}{终端 B\quad 测试非零指令拒复与安全归零解锁}{Bash}
+  \begin{lstlisting}[style=bookCommand]
+ros2 param set /joule0/mock_auto_cmd enabled true
+ros2 service call /joule0/safety/reset_estop std_srvs/srv/Trigger "{}"
+
+ros2 param set /joule0/mock_auto_cmd enabled false
+sleep 0.6
+ros2 service call /joule0/safety/reset_estop std_srvs/srv/Trigger "{}"
+  \end{lstlisting}
+  \end{BookPanel}
+
+  \item \textbf{阶段 C：验证多源冲突抢占、防抖保持与速度包络限幅。}依次开启 \code{auto} 与 \code{teleop}（注意 \code{mock_teleop_cmd} 发出的回转速度为 $-0.50\,\mathrm{rad/s}$，故意超过 \code{lab_bench.yaml} 的 $0.35\,\mathrm{rad/s}$ 上限），确认输出先按 \code{auto} 走 \code{[0.2, 0.1, 0.0, 0.0]}，被 \code{teleop} 抢占后自动钳制在 \code{[-0.35, 0.0, 0.25, 0.0]}；再关闭 \code{teleop}，观察约 0.40~s 的 \code{holdoff} 全零缓冲后平稳切回 \code{auto}。
+  \begin{BookPanel}{终端 B\quad 多源冲突抢占与超速钳制测试}{Bash}
+  \begin{lstlisting}[style=bookCommand]
+ros2 param set /joule0/mock_auto_cmd enabled true
+ros2 topic echo /joule0/cmd/safe_joint_vel --once
+
+ros2 param set /joule0/mock_teleop_cmd enabled true
+ros2 topic echo /joule0/cmd/safe_joint_vel --once
+
+ros2 param set /joule0/mock_teleop_cmd enabled false
+  \end{lstlisting}
+  \end{BookPanel}
+
+  \item \textbf{阶段 D：模拟网络断开并验证失联停机与防自动重启。}保持自主源运行，在终端 C 持续监听 \code{/joule0/cmd/safe_joint_vel} 记录时间戳，在终端 B 将操作台心跳设为 \code{alive false} 模拟断网，2~s 后再切回 \code{true} 模拟网络恢复，核验断网后在阈值内归零且恢复后牢牢停在 \code{LATCHED_STOP}。
+  \begin{BookPanel}{终端 B\quad 注入操作台断网故障并验证恢复不自启}{Bash}
+  \begin{lstlisting}[style=bookCommand]
+ros2 param set /joule0/heartbeat_pub alive false
+sleep 2
+ros2 param set /joule0/heartbeat_pub alive true
+ros2 topic echo /joule0/safety/status --qos-durability transient_local --once
+  \end{lstlisting}
+  \end{BookPanel}
+
+  \item \textbf{阶段 E：验证软件急停锁存并留存拓扑证据。}先关闭运动源并复位至 \code{NORMAL}，重新开启运动源后，使用与安全门匹配的持久性 QoS 发布软件急停信号，随后松开急停核验仍保持锁存；最后启动 \code{rqt_graph} 截屏存档作为实验报告附件。
+  \begin{BookPanel}{终端 B\quad 触发与释放软件急停（注意显式指定持久性 QoS）}{Bash}
+  \begin{lstlisting}[style=bookCommand]
+ros2 topic pub --once --qos-reliability reliable --qos-durability transient_local \
+  /joule0/safety/estop std_msgs/msg/Bool "{data: true}"
+
+ros2 topic pub --once --qos-reliability reliable --qos-durability transient_local \
+  /joule0/safety/estop std_msgs/msg/Bool "{data: false}"
+ros2 topic echo /joule0/safety/status --qos-durability transient_local --once
+  \end{lstlisting}
+  \end{BookPanel}
+\end{enumerate}
+
+五阶段依次跑通后，终端 A 应能清晰对照出下方关键状态日志：非零复位被 \code{WARN} 拦截、抢占切到 \code{teleop}、断网触发 DDS Deadline \code{ERROR} 并转入 \code{COMMS_LOST} $\to$ \code{LATCHED_STOP}，软件急停则立即以 \code{FATAL} 级别锁死输出。
+
+\begin{BookPanel}{运行结果\quad 五阶段故障注入验收关键日志摘录}{Console}
+\begin{lstlisting}[style=bookOutput]
+[WARN] [joule0.safety_gate]: Reset rejected: Cannot reset: upstream command is non-zero; stop motion sources first.
+[INFO] [joule0.safety_gate]: Safety gate reset to NORMAL.
+[INFO] [joule0.cmd_arbiter]: Active command source switched -> teleop (selected)
+[ERROR] [joule0.safety_gate]: DDS heartbeat deadline missed (total=1); zero-velocity stop enforced.
+[WARN] [joule0.safety_gate]: Safety state transition: NORMAL -> COMMS_LOST (heartbeat_timeout)
+[WARN] [joule0.safety_gate]: Safety state transition: COMMS_LOST -> LATCHED_STOP (latched_requires_explicit_reset)
+[FATAL] [joule0.safety_gate]: SOFTWARE E-STOP ASSERTED: zeroing actuator commands!
+\end{lstlisting}
+\end{BookPanel}
+
+\subsection{实验室安全检查清单}
+
+\begin{safetybox}[第 6 章真机联调与故障注入红线]
+\begin{enumerate}
+  \item \textbf{严禁旁路物理急停：}软件 \code{safety/estop} 与 \code{safety_gate} 仅承担 ROS~2 通信层保护；连接 Joule~0 真机前，物理急停按钮必须在触手可及处并完成断电核验。
+  \item \textbf{严禁关闭锁存复位上真机：}禁止在 \code{real_machine.yaml} 中把 \code{require_explicit_reset} 设为 \code{false}，杜绝网络闪断恢复瞬间挖掘机自行启动。
+  \item \textbf{未设独立域严禁接硬件话题：}在实验室共用网络中，确认小组专属 \code{ROS_DOMAIN_ID} 生效前，严禁把 \code{hw_cmd_topic} 重映射至真实驱动话题。
+  \item \textbf{内核网络损伤严禁作用于物理网卡：}选做 \code{tc netem} 实验时仅允许针对本机回环 \code{lo}，严禁对 \code{eth0} 或 \code{wlan0} 注入丢包以免影响全室网络。
+\end{enumerate}
+\end{safetybox}
+
+\begin{safetychecktable}{第 6 章综合实践安全检查清单}{tab:06-06-safety-checklist}
+  1 & 离线单元测试回归 & \code{test_safety_stack.py} 全部 6 项核心用例通过，0 报错。 & \chkbox \\
+  2 & 域与命名空间隔离 & 已配置专属 \code{ROS_DOMAIN_ID}，\code{ros2 node list} 中无其他小组节点。 & \chkbox \\
+  3 & 分层参数生效核验 & \code{ros2 param get} 读回的超时与速度上限与当前目标配置档完全一致。 & \chkbox \\
+  4 & QoS 兼容匹配核验 & \code{ros2 topic info --verbose} 确认心跳与急停端点匹配正常、无不兼容告警。 & \chkbox \\
+  5 & 断网与急停空载验收 & 断网与软件急停均立即归零，链路恢复与急停释放后均牢牢停留在 \code{LATCHED_STOP}。 & \chkbox \\
+  6 & 真机接入前现场复核 & 已对照实机接口手册核对原生控制话题与安全限幅，回转工作半径内无人员与杂物，物理急停触手可及。 & \chkbox \\
+\end{safetychecktable}
+
+完成上述五阶段演练与安全核查后，建议在实验报告中一并附上本机实测的抢占响应时间、释放保持时长、断网归零耗时以及 \code{rqt_graph} 拓扑截图与终端日志。由于不同主机算力、网络环境与设备批次的延迟基线并不相同，各小组应以当前实验平台和设备手册为准评估指标是否满足现场安全要求。

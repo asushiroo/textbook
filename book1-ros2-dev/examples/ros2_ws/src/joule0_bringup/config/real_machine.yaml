@@ -1,0 +1,19 @@
+# Layer 3b: Real Joule 0 hardware profile (verify final caps per Appendix C manual).
+/**/cmd_arbiter:
+  ros__parameters:
+    source_timeouts_sec: [0.25, 0.30, 0.35]
+    release_hold_sec: 0.50
+
+/**/safety_gate:
+  ros__parameters:
+    heartbeat_timeout_sec: 0.35
+    cmd_timeout_sec: 0.30
+    max_joint_vel_rad_s: [0.45, 0.35, 0.40, 0.45]
+    require_explicit_reset: true
+    reset_requires_zero_cmd: true
+
+/**/link_diagnostics:
+  ros__parameters:
+    warn_latency_ms: 50.0
+    error_latency_ms: 120.0
+    stale_timeout_sec: 0.35

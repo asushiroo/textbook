@@ -1,0 +1,192 @@
+% =========================================================================
+\section{心跳监测、急停信号联动与失联安全停机设计}
+\label{sec:06-05}
+
+有了指令仲裁器，多源打架的问题解决了，但发往挖掘机执行器的最后一公里仍然潜伏着三种更危险的意外：操作台突然掉网或进程崩溃、现场操作员触发了软件急停，或者上游某个算子因为除以零把 \code{NaN} 或超速指令塞进了速度向量。
+
+在工业机械安全标准（如 ISO~13849-1 与 IEC~60204-1）里，面对这类故障有一条不可动摇的底线，叫作\keypoint{失效导向安全（Fail-Safe）}：系统一旦失去确定性掌控，必须无条件退回静止状态，而不是“猜着接着动”。我们在仲裁器下游紧挨着部署了一个独立的安全门节点 \code{safety_gate}，把这条底线落成四条硬规矩：一、\textbf{上电默认安全态}，刚启动时处于 \code{COMMS_LOST} 并持续发零速，即便操作台心跳来了也先停在 \code{LATCHED_STOP} 等人工确认；二、\textbf{故障锁存不自启}，只要发生断网、急停或收到 \code{NaN}/\code{Inf}，立刻归零锁死，\textbf{哪怕网线重新插好、急停按钮松开，也绝不允许机器自己突然恢复动作}；三、\textbf{三条件显式复位}，只有人工调用 \code{safety/reset_estop} 服务，且同时满足“急停已释放、心跳健康、上游指令已归零（$|v_j|\le\varepsilon$）”三项前提，才放行进入 \code{NORMAL}；四、\textbf{双层失联感知与速度钳制}，用 DDS \code{Deadline} 事件回调配 20~Hz 应用层看门狗双重盯梢心跳，正常运行时也对每个关节强行限幅 $|v_j| \le v_{j,\max}$。
+
+需要再次强调的是，\code{safety_gate} 与 \code{safety/estop} 属于 ROS~2 通信层的软件保护，\textbf{绝不能替代或旁路 Joule~0 机身自带的物理急停开关和底层硬件断电回路}；软硬两道防线各司其职，缺一不可。
+
+\subsection{四态失效导向安全状态机}
+
+为了保证状态跳转没有死角，我们用四态确定性状态机来刻画 \code{safety_gate} 的全部行为（图~\ref{fig:06-05-safety-fsm}）。你可以顺着箭头走一遍：刚上电先落进左上角的 \code{COMMS_LOST}；任何状态下只要收到 \code{estop==true}，立刻直奔最高优先级的 \code{ESTOP_ACTIVE}；正常运行时如果心跳断了，马上回退 \code{COMMS_LOST}，如果收到非法数值 \code{NaN}/\code{Inf}，直接熔断进 \code{LATCHED_STOP}。最关键的一条设计在于左下角的 \code{LATCHED_STOP}——不管是断网恢复还是急停松开，所有恢复路径都必须先汇聚到这里稳稳停在零速，再由操作员显式调用 \code{reset_estop} 过三道门槛，才能重新回到右下角的 \code{NORMAL}。
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[node distance=30mm and 46mm, >=Stealth]
+  \node[warnbox, text width=33mm, minimum height=14mm] (lost) {\textbf{\texttt{COMMS\_LOST}}\\[-1pt]{\scriptsize 上电初始 / 心跳超时}\\[-1pt]{\scriptsize 输出 $\mathbf{v}=\mathbf{0}$}};
+  \node[warnbox, text width=33mm, minimum height=14mm, right=46mm of lost, fill=safetyred!14, line width=1.1pt] (estop) {\textbf{\texttt{ESTOP\_ACTIVE}}\\[-1pt]{\scriptsize 最高优先级急停}\\[-1pt]{\scriptsize 输出 $\mathbf{v}=\mathbf{0}$}};
+  \node[block, text width=34mm, minimum height=14mm, below=30mm of lost, draw=second, fill=second!10] (latch) {\textbf{\texttt{LATCHED\_STOP}}\\[-1pt]{\scriptsize 安全锁存 / NaN 熔断}\\[-1pt]{\scriptsize 输出 $\mathbf{v}=\mathbf{0}$}};
+  \node[block, text width=34mm, minimum height=14mm, below=30mm of estop, draw=main, fill=main!10, line width=1pt] (norm) {\textbf{\texttt{NORMAL}}\\[-1pt]{\scriptsize 透传限幅指令}\\[-1pt]{\scriptsize $|v_j|\le v_{j,\max}$}};
+
+  % Boot arrow
+  \draw[->, thick, structurecolor] ([xshift=-12mm]lost.west) -- node[above, font=\scriptsize]{上电} (lost.west);
+
+  % Outer edges (vertical & horizontal)
+  \draw[ctrlflow, draw=safetyred] (lost.east) -- node[above, font=\scriptsize]{\texttt{estop==true}} (estop.west);
+  \draw[ctrlflow, draw=safetyred] (norm.north) -- node[right, font=\scriptsize]{\texttt{estop==true}} (estop.south);
+  \draw[flow] (lost.south) -- node[left, font=\scriptsize, align=right]{心跳恢复\\（不自动运行）} (latch.north);
+  \draw[flow, line width=1.1pt] ([yshift=4mm]latch.east) -- node[above, font=\scriptsize, text=main, align=center]{调用 \texttt{reset\_estop}\\（三条件全满足）} ([yshift=4mm]norm.west);
+  \draw[ctrlflow, draw=second] ([yshift=-4mm]norm.west) -- node[below, font=\scriptsize]{收到 \texttt{NaN}/\texttt{Inf}} ([yshift=-4mm]latch.east);
+
+  % Diagonal transitions with clearly separated label positions (zero overlap)
+  \draw[ctrlflow, draw=safetyred] ([xshift=6mm]latch.north) to[bend left=18]
+        node[pos=0.30, fill=white, inner sep=1.5pt, font=\scriptsize]{\texttt{estop==true}} ([xshift=-6mm]estop.south);
+  \draw[flow] ([xshift=-12mm]estop.south) to[bend left=18]
+        node[pos=0.30, fill=white, inner sep=1.5pt, font=\scriptsize]{急停释放且心跳正常} ([xshift=12mm]latch.north);
+  \draw[ctrlflow, draw=safetyred] ([xshift=-10mm]norm.north) --
+        node[pos=0.22, fill=white, inner sep=1.5pt, font=\scriptsize]{心跳超时} ([xshift=10mm]lost.south);
+\end{tikzpicture}
+\caption{\texttt{safety\_gate} 四态失效导向安全状态机（故障恢复后均须经 \texttt{LATCHED\_STOP} 显式解锁）}
+\label{fig:06-05-safety-fsm}
+\end{figure}
+
+\subsection{QoS 策略选型与失联停机时间上界}
+
+安全门能不能按时拉闸，一半看状态机逻辑，另一半取决于底层 DDS 的 QoS 配置。本章里两条安全通道的 QoS 截然不同，背后的工程道理非常直观：
+
+先看心跳话题 \code{safety/heartbeat}，它用的是 \code{BEST_EFFORT + KEEP_LAST(1) + Deadline}。为什么不用“可靠传输”？因为心跳只在乎“此刻操作台还活着没有”，如果开启 \code{RELIABLE}，无线丢包触发重传反而会把几百毫秒前的旧心跳重新送到，制造“链路还通畅”的假象。配置 \code{Deadline} 时还得守住 DDS 的 \keypoint{RxO（Request vs. Offered）兼容性法则}：\textbf{发布端承诺的 \code{offered deadline} 必须小于等于订阅端要求的 \code{requested deadline}}。在 \code{joule0_bringup} 里，\code{heartbeat_pub} 承诺每 $0.25\,\mathrm{s}$ 发一次，而 \code{safety_gate} 在真机和实验台配置档里分别要求 $0.35\,\mathrm{s}$ 和 $0.60\,\mathrm{s}$，全场景严格兼容。
+
+再看软件急停话题 \code{safety/estop}，它恰好相反，必须配成 \code{RELIABLE + TRANSIENT_LOCAL + KEEP_LAST(1)}。急停是低频救命事件，绝不允许丢包；加上 \code{TRANSIENT_LOCAL} 持久缓存最后一条状态后，哪怕 \code{safety_gate} 在急停期间意外重启，重新上线的那一毫秒也会立刻收到缓存里的 \code{True}，瞬间锁死输出。
+
+那么，一旦网络真的突然断开，从断网到机械臂开始制动，最坏到底要等多久？心跳超时阈值又该怎么选才既不误报、又不滑行过头？下面的命题给出了清晰的定量边界。
+
+\begin{proposition}{失联安全停机响应时间上界与超时整定原则}{06-05-tstop}
+设操作台心跳周期为 $T_{\mathrm{hb}} = 1/f_{\mathrm{hb}}$，安全门心跳超时阈值为 $T_{\mathrm{hb,timeout}}$，安全门输出定时周期为 $T_{\mathrm{gate}} = 1/f_{\mathrm{gate}}$，底层执行器制动延迟为 $T_{\mathrm{act}}$，则从网络彻底中断到执行机构开始制动的最坏响应时间上界为：
+\begin{equation}
+  T_{\mathrm{stop,max}} = T_{\mathrm{hb,timeout}} + T_{\mathrm{gate}} + T_{\mathrm{act}}.
+  \label{eq:06-05-tstop}
+\end{equation}
+为了兼顾“网络轻微抖动时不误停”与“真正断网时滑行位移不超标”，工程整定时推荐心跳超时满足：
+\begin{equation}
+  3 T_{\mathrm{hb}} + 3 \sigma_{\Delta t} \;\le\; T_{\mathrm{hb,timeout}} \;\le\; \frac{\Delta \theta_{\mathrm{allow}}}{v_{\max}} - T_{\mathrm{gate}} - T_{\mathrm{act}},
+  \label{eq:06-05-hb-tuning}
+\end{equation}
+其中 $\sigma_{\Delta t}$ 为 6.3 节实测的链路到达抖动，$\Delta \theta_{\mathrm{allow}}$ 为允许的最大失联滑行角位移，$v_{\max}$ 为对应关节的限幅速度。
+\end{proposition}
+
+\begin{example}[Joule~0 真机配置档心跳超时校核]
+假设接入真机采用 \code{real_machine.yaml} 参数：心跳频率 $f_{\mathrm{hb}} = 10\,\mathrm{Hz}$、安全门输出频率 $f_{\mathrm{gate}} = 20\,\mathrm{Hz}$、回转平台速度上限 $v_{\max} = 0.45\,\mathrm{rad/s}$、心跳超时 $T_{\mathrm{hb,timeout}} = 0.35\,\mathrm{s}$。若实测局域网抖动 $\sigma_{\Delta t} = 10\,\mathrm{ms}$，执行器制动延迟 $T_{\mathrm{act}} = 50\,\mathrm{ms}$，校核该超时值是否抗抖动，并估算最坏失联滑行角位移。
+\end{example}
+\begin{solution}
+由已知条件得 $T_{\mathrm{hb}} = 0.10\,\mathrm{s}$、$T_{\mathrm{gate}} = 0.05\,\mathrm{s}$。先验下界：$3 T_{\mathrm{hb}} + 3 \sigma_{\Delta t} = 3 \times 0.10 + 3 \times 0.01 = 0.33\,\mathrm{s} \le 0.35\,\mathrm{s}$，可承受连续丢失两帧心跳叠加 $3\sigma$ 抖动而不误报。再算最坏停机时间：由式~(\ref{eq:06-05-tstop}) 得 $T_{\mathrm{stop,max}} = 0.35 + 0.05 + 0.05 = 0.45\,\mathrm{s}$，其中 ROS~2 通信层最坏耗时不超过 $0.40\,\mathrm{s}$。据此估算回转平台最坏失联滑行角位移为 $\Delta\theta_{\max} = v_{\max} \cdot T_{\mathrm{stop,max}} = 0.45 \times 0.45 = 0.2025\,\mathrm{rad}$（约 $11.6^\circ$）。若现场安全距离要求更严苛，只需继续压低 $v_{\max}$ 或提高心跳频率即可。
+\end{solution}
+
+\subsection{核心接口契约总表与源码拆解}
+
+学到这里，\code{joule0_bringup} 的全部通信接口已经齐了。表~\ref{tab:06-05-interfaces} 把这 8 类相对接口汇总到一处，方便联调与二次开发时随时翻查。
+
+\begin{table}[htbp]
+\centering
+\caption{第 6 章 \texttt{joule0\_bringup} 核心通信接口契约总表}
+\label{tab:06-05-interfaces}
+\small
+\begin{tabularx}{\linewidth}{L{0.21\linewidth}L{0.20\linewidth}L{0.25\linewidth}Y}
+\toprule
+接口名（相对路径） & 消息 / 服务类型 & QoS 策略 & 语义与方向 \\
+\midrule
+\code{cmd/override} \code{cmd/teleop} \code{cmd/auto} & \code{sensor_msgs/msg/} \code{JointState} & 默认（Reliable, Depth 10） & 三路优先级速度指令输入（100 / 60 / 20） \\
+\code{cmd/arbitrated} & \code{JointState} & 默认（Reliable, Depth 10） & 仲裁唯一输出，\code{frame_id} 记录胜出源 \\
+\code{arbiter/active_source} & \code{std_msgs/msg/String} & Reliable + TransientLocal (1) & 实时广播控制权归属（含 \code{holdoff}） \\
+\code{safety/heartbeat} & \code{std_msgs/msg/Header} & BestEffort + KeepLast(1) + Deadline & 10~Hz 操作台心跳，含时间戳与身份 \\
+\code{safety/estop} & \code{std_msgs/msg/Bool} & Reliable + TransientLocal (1) & 软件急停信号，\code{true} 立即零速锁存 \\
+\code{safety/reset_estop} & \code{std_srvs/srv/Trigger} & 服务默认 & 三条件显式安全解锁服务 \\
+\code{cmd/safe_joint_vel} & \code{JointState} & 默认（Reliable, Depth 10） & 安全门最终限幅输出（可重映射至真机） \\
+\code{diagnostics} & \code{diagnostic_msgs/msg/} \code{DiagnosticArray} & 默认（Reliable, Depth 10） & 安全门与链路质量结构化健康诊断总线 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+接下来我们按同样的拆解方式，先看纯 Python 状态机核心 \code{safety_core.py}，再看外层 ROS~2 节点 \code{safety_gate_node.py}：
+
+\begin{BookPanel}{Python\quad 安全门三条件复位与状态机评估核心}{joule0\_bringup/safety\_core.py}
+\begin{lstlisting}[style=bookSource]
+class SafetyGateCore:
+    def request_reset(self, now_sec: float) -> Tuple[bool, str]:
+        if self._estop_asserted:
+            return False, 'Cannot reset: E-Stop is still asserted.'
+        if not self._heartbeat_healthy(now_sec):
+            return False, 'Cannot reset: heartbeat link is not healthy.'
+        if self._reset_requires_zero and not self._cmd_is_effectively_zero(now_sec):
+            return False, 'Cannot reset: upstream command is non-zero; stop motion sources first.'
+        self._state = SafetyState.NORMAL
+        self._fault_reason = 'ok'
+        return True, 'Safety gate reset to NORMAL.'
+
+    def evaluate(self, now_sec: float) -> SafetyOutput:
+        hb_ok = self._heartbeat_healthy(now_sec)
+        if self._estop_asserted:
+            self._state = SafetyState.ESTOP_ACTIVE
+            return SafetyOutput(self._state, self._zero, False, 'estop_active')
+        if not hb_ok:
+            self._state = SafetyState.COMMS_LOST
+            self._fault_reason = 'heartbeat_timeout'
+            return SafetyOutput(self._state, self._zero, False, 'heartbeat_timeout')
+        if self._state in (SafetyState.ESTOP_ACTIVE, SafetyState.COMMS_LOST):
+            if self._require_reset:
+                self._state = SafetyState.LATCHED_STOP
+                return SafetyOutput(self._state, self._zero, False, 'latched_requires_explicit_reset')
+            self._state = SafetyState.NORMAL
+            self._fault_reason = 'ok'
+        if self._state == SafetyState.LATCHED_STOP:
+            return SafetyOutput(self._state, self._zero, False, f'latched:{self._fault_reason}')
+        if not self._cmd_is_fresh(now_sec):
+            return SafetyOutput(self._state, self._zero, False, 'cmd_timeout_idle')
+
+        clamped = False
+        safe_vels = []
+        for vel, limit in zip(self._last_cmd_vel, self._max_vel):
+            if abs(vel) > limit:
+                clamped = True
+                safe_vels.append(math.copysign(limit, vel))
+            else:
+                safe_vels.append(vel)
+        return SafetyOutput(self._state, tuple(safe_vels), clamped, 'clamped' if clamped else 'ok')
+\end{lstlisting}
+\end{BookPanel}
+
+顺着代码脉络拆成三块来看：\textbf{第 2--11 行}是 \code{request_reset()}，依次把“急停没松、心跳不稳、上游还有非零速度”三种危险情形挡在门外，全部通过才放行到 \code{NORMAL}；\textbf{第 13--31 行}是 \code{evaluate()} 的优先级短路判决——急停永远第一、心跳超时永远第二，紧接着第 22--29 行牢牢守住“恢复后先进 \code{LATCHED_STOP} 等显式复位”的锁存规则，即使处于 \code{NORMAL} 态，上游指令超时也会自动回零；\textbf{第 33--41 行}用 \code{math.copysign(limit, vel)} 按原正负号对超限关节速度做对称钳制，既挡住超速又保持方向正确。此外，在 \code{on_command()} 接收入口处还单独加了 \code{math.isfinite()} 检查，任何 \code{NaN} 或 \code{Inf} 根本进不到钳制循环就会直接熔断锁存。
+
+最后看 \code{safety_gate_node.py} 里如何把上述 QoS 和 DDS \code{Deadline} 事件回调绑定到 ROS~2 节点上：
+
+\begin{BookPanel}{Python\quad 安全门 QoS 策略与 Deadline 事件回调绑定}{joule0\_bringup/safety\_gate\_node.py}
+\begin{lstlisting}[style=bookSource]
+from rclpy.duration import Duration
+from rclpy.event_handler import SubscriptionEventCallbacks
+from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
+
+        latched_qos = QoSProfile(
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+            history=HistoryPolicy.KEEP_LAST, depth=1,
+        )
+        hb_qos = QoSProfile(
+            reliability=ReliabilityPolicy.BEST_EFFORT,
+            history=HistoryPolicy.KEEP_LAST, depth=1,
+            deadline=Duration(seconds=hb_timeout),
+        )
+        hb_callbacks = SubscriptionEventCallbacks(deadline=self._on_hb_deadline_missed)
+
+        self._hb_sub = self.create_subscription(
+            Header, heartbeat_topic, self._on_heartbeat,
+            hb_qos, event_callbacks=hb_callbacks,
+        )
+        self._estop_sub = self.create_subscription(
+            Bool, estop_topic, self._on_estop, latched_qos,
+        )
+        self._reset_srv = self.create_service(
+            Trigger, 'safety/reset_estop', self._on_reset_request,
+        )
+\end{lstlisting}
+\end{BookPanel}
+
+这里有两个版本与实操细节需要点破：第一，第 2 行从 \code{rclpy.event_handler} 模块导入了 \code{SubscriptionEventCallbacks}，这是 ROS~2 Jazzy 的标准写法（如果你在老版本 Humble 资料里看到 \code{rclpy.qos_event}，在 Jazzy 里已经废弃迁移）；第二，第 15--19 行把 \code{_on_hb_deadline_missed} 挂到了心跳订阅的事件回调里，这样一旦心跳断流超过 \code{hb_timeout}，DDS 底层会第一时间触发 \code{ERROR} 日志，配合 20~Hz 定时器里的 \code{_core.evaluate()} 实现“事件 + 周期”双保险。
+
+\begin{ideologybox}[课程思政与工程素养：敬畏物理边界——从矿山“减人增安”看通信安全与工程伦理]
+把无人挖掘机和无人矿卡送进高危露天采场或井下掘进面，真正的价值在于实现“减人增安”——让矿工远离边坡滑坡、粉尘噪音和顶板冒落风险。但装备无人化之后，工程责任并没有凭空消失，而是从老师傅的手脚直觉转移到了你写下的每一行状态机、每一条 QoS 策略和每一份 YAML 限速配置里。
+
+在桌面级 Joule~0 上，忘配命名空间引发一次“串台”，或者关掉锁存复位导致断网后动臂抖一下，似乎只是一次课堂小插曲；可如果把同样的侥幸心理带到数十吨级的真实矿山装备上，半秒钟失控回转就可能酿成重大安全事故。守住命名契约、绝不在真机上关闭锁存复位、为每一条安全路径写好离线单元测试并做足故障注入验证，正是智能机器人工程师走向工业现场最基本的职业底线。
+\end{ideologybox}
+
+到此为止，整套系统的五大模块——Launch 编排、隔离重映射、链路诊断、多源仲裁和心跳急停安全门——原理与源码已经全部打通。接下来，我们在本章最后一节把它们串起来，完整走一遍标准化的故障注入与定量验收流程。

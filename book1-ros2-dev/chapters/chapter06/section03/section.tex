@@ -1,0 +1,253 @@
+% =========================================================================
+\section{\texorpdfstring{\texttt{rqt\_graph}}{rqt\_graph}、日志分级与网络丢包和延迟排障}
+\label{sec:06-03}
+
+写机器人软件，一半时间在写代码，另一半时间往往花在找“为什么发了指令却没动”和“为什么动作一卡一卡”。没有章法地翻几百行源码效率极低，真正成熟的工程师靠的是\keypoint{可观测性（Observability）}：先看计算图通不通，再看 QoS 配不配，接着查日志和网络指标，按固定顺序抽丝剥茧，通常两分钟就能把故障圈定在某一条边或某一个参数上。
+
+\subsection{四步拓扑体检与 \texorpdfstring{\texttt{rqt\_graph}}{rqt\_graph} 断链排查}
+
+当你遇到“明明发布了话题，下游节点却毫无反应”时，按下面四步从粗到细查一遍，十有八九能直接抓到真凶：
+\begin{enumerate}
+  \item \textbf{查存活与全名：}依次执行 \code{ros2 node list} 与 \code{ros2 topic list -t}，核对两端是否在同一域、同一命名空间下，话题全名和消息类型是不是一字不差。
+  \item \textbf{看拓扑找断链：}启动 \code{ros2 run rqt_graph rqt_graph}，把左上角的 \code{Dead sinks}（隐藏无订阅者话题）和 \code{Leaf topics} 两个勾取消掉，肉眼扫一眼有没有“孤零零悬空的发布者”或者“拼错名造成的平行双线”。
+  \item \textbf{查端点 QoS 兼容：}敲一条 \code{ros2 topic info <topic> --verbose}，核对发布端和订阅端的 \code{Reliability}、\code{Durability} 与 \code{Deadline} 是否满足 DDS RxO 兼容条件。
+  \item \textbf{跑全身体检：}若跨主机依然搜不到对方节点，执行 \code{ros2 doctor --report}，检查 RMW 实现、网卡多播状态和环境变量告警。
+\end{enumerate}
+
+我们先拿心跳话题亲自敲一遍第三步的详细检查命令，看看正常连通时终端长什么样：
+
+\begin{BookPanel}{终端\quad 查看心跳话题端点详情与 QoS 策略}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic info /joule0/safety/heartbeat --verbose
+\end{lstlisting}
+\end{BookPanel}
+
+\begin{BookPanel}{运行结果\quad 心跳话题两端点 QoS 匹配摘录}{Output}
+\begin{lstlisting}[style=bookOutput]
+Type: std_msgs/msg/Header
+Publisher count: 1
+Node name: heartbeat_pub
+Node namespace: /joule0
+Endpoint type: PUBLISHER
+QoS profile:
+  Reliability: BEST_EFFORT
+  Durability: VOLATILE
+  Deadline: 250000000 nanoseconds
+
+Subscription count: 2
+Node name: safety_gate
+QoS profile:
+  Reliability: BEST_EFFORT
+  Deadline: 600000000 nanoseconds
+Node name: link_diagnostics
+QoS profile:
+  Reliability: BEST_EFFORT
+  Deadline: Infinite
+\end{lstlisting}
+\end{BookPanel}
+
+看懂这段输出很关键：先核对顶部的 \code{Publisher count: 1} 和 \code{Subscription count: 2}，确认心跳确实同时被 \code{safety_gate} 和 \code{link_diagnostics} 订阅到了；再往下比对 \code{Deadline}——发布端承诺每 250~ms（\code{250000000 nanoseconds}）以内发一次，\code{safety_gate} 要求 600~ms 以内收到，\code{link_diagnostics} 设为 \code{Infinite}，发布端承诺比订阅端要求更严格，因此两边顺利握手。要是你在实战里发现 \code{Publisher count} 为 1 但 \code{Subscription count} 居然为 0，或者反过来，多半是命名空间漏配或者话题名拼错了——打开 \code{rqt_graph} 就能看到图~\ref{fig:06-03-rqt-graph} 下半部分那种典型的“平行断链”画面。
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[node distance=6mm and 9mm, >=Stealth]
+  % Top row: Healthy graph
+  \node[block, text width=25mm, font=\footnotesize] (h_src) {\texttt{/joule0/}\\[-1pt]\texttt{mock\_auto\_cmd}};
+  \node[topicbox, text width=20mm, right=5mm of h_src] (h_t1) {\texttt{/joule0/}\\[-1pt]\texttt{cmd/auto}};
+  \node[block, text width=22mm, right=5mm of h_t1, font=\footnotesize] (h_arb) {\texttt{/joule0/}\\[-1pt]\texttt{cmd\_arbiter}};
+  \node[topicbox, text width=25mm, right=5mm of h_arb] (h_t2) {\texttt{/joule0/}\\[-1pt]\texttt{cmd/arbitrated}};
+  \node[block, text width=22mm, right=5mm of h_t2, font=\footnotesize, draw=safetyred, fill=safetyred!5] (h_gate) {\texttt{/joule0/}\\[-1pt]\texttt{safety\_gate}};
+
+  \draw[flow] (h_src) -- (h_t1);
+  \draw[flow] (h_t1) -- (h_arb);
+  \draw[flow] (h_arb) -- (h_t2);
+  \draw[flow] (h_t2) -- (h_gate);
+
+  \node[draw=main, rounded corners=3pt, inner sep=6pt, fit=(h_src)(h_gate),
+        label={[anchor=south west, font=\footnotesize\bfseries, text=main]north west:（a）正常连通的计算图：发布者 $\to$ 话题 $\to$ 订阅者首尾闭合}] (okbox) {};
+
+  % Bottom row: Broken graph (dead sink + typo)
+  \node[block, text width=22mm, below=17mm of h_src, font=\footnotesize] (b_arb) {\texttt{/joule0/}\\[-1pt]\texttt{cmd\_arbiter}};
+  \node[warnbox, text width=31mm, right=7mm of b_arb] (b_t1) {\texttt{/joule0/}\\[-1pt]\texttt{cmd/arbitrated}\\[-1pt]{\scriptsize 孤立发布端（无订阅）}};
+  \node[warnbox, text width=31mm, right=13mm of b_t1] (b_t2) {\texttt{/cmd/arbitrated}\\[-1pt]{\scriptsize 错写全局名}\\[-1pt]{\scriptsize （无发布者）}};
+  \node[block, text width=22mm, right=7mm of b_t2, font=\footnotesize, draw=safetyred, fill=safetyred!5] (b_gate) {\texttt{/joule0/}\\[-1pt]\texttt{safety\_gate}};
+
+  \draw[ctrlflow, draw=safetyred] (b_arb) -- (b_t1);
+  \draw[ctrlflow, draw=safetyred] (b_t2) -- (b_gate);
+  \draw[safetyred, thick, densely dotted] (b_t1.east) -- node[above, font=\scriptsize\bfseries, text=safetyred]{断链} (b_t2.west);
+
+  \node[draw=safetyred, dashed, rounded corners=3pt, inner sep=6pt, fit=(b_arb)(b_gate),
+        label={[anchor=south west, font=\footnotesize\bfseries, text=safetyred]north west:（b）取消勾选 \texttt{Dead sinks} 后暴露的典型故障：单端错配形成平行死链}] (badbox) {};
+\end{tikzpicture}
+\caption{\texttt{rqt\_graph} 正常连通拓扑与常见断链故障视觉对照示意图}
+\label{fig:06-03-rqt-graph}
+\end{figure}
+
+\subsection{五级日志规范与按需调试}
+
+光看拓扑能确认“线接上了”，可要查清节点内部为什么拒绝复位、哪一帧被限幅了，还得靠日志。ROS~2 通过 \code{rcutils} 与 \code{/rosout} 话题提供了 5 个日志级别，既可以直接盯终端，也可以打开 \code{ros2 run rqt_console rqt_console} 按节点名和严重程度集中筛选。6.1 节的 Launch 脚本里已经顺手把控制台格式统一成了 \code{[{severity}] [{time}] [{name}]: {message}}，方便复盘时直接对齐时间戳。平时写节点时，建议严格按照表~\ref{tab:06-03-log-levels} 分级打日志，既不漏掉关键事故证据，也不把终端刷成一片废话。
+
+\begin{table}[htbp]
+\centering
+\caption{ROS~2 五级日志在 Joule~0 通信安全系统中的使用规范}
+\label{tab:06-03-log-levels}
+\small
+\begin{tabularx}{\linewidth}{L{0.13\linewidth}L{0.19\linewidth}L{0.31\linewidth}Y}
+\toprule
+级别 & 适用语义 & 本章系统典型场景 & 工程编码规范 \\
+\midrule
+\code{DEBUG} & 细粒度内部跟踪 & 单帧关节速度映射、窗口原始时间戳 & 默认关闭，排障时通过 \code{--log-level node:=debug} 临时开启 \\
+\code{INFO} & 正常里程碑事件 & 节点就绪、仲裁源切换、安全复位成功 & 严禁在 20~Hz 以上高频回调中无节流打印 \code{INFO} \\
+\code{WARN} & 可恢复降级异常 & 链路频率低于 8~Hz、抖动偏大、非零复位被拒 & 周期告警必须加 \code{throttle_duration_sec} 防刷屏 \\
+\code{ERROR} & 功能失效或超时 & 心跳 DDS Deadline 错过、延迟 $\ge 200\,\mathrm{ms}$ & 同步把 \code{diagnostics} 状态拉高到 \code{ERROR} \\
+\code{FATAL} & 最高级安全停机 & 软件急停触发、进程级不可恢复故障 & 立即触发零速锁存，保留完整时间戳供复盘 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{网络丢包、抖动与延迟定量诊断}
+
+很多时候话题明明是通的，但无线局域网一忙，挖掘机就会出现动作发涩、响应慢半拍的现象。先别忙着写代码，ROS~2 命令行自带的三件体检工具就能立刻量出链路的真实体质：
+
+\begin{BookPanel}{终端\quad 实时测量话题频率、延迟与带宽}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic hz /joule0/safety/heartbeat
+ros2 topic delay /joule0/safety/heartbeat
+ros2 topic bw /joule0/cmd/safe_joint_vel
+\end{lstlisting}
+\end{BookPanel}
+
+\begin{BookPanel}{运行结果\quad 心跳话题频率与延迟实测摘录}{Output}
+\begin{lstlisting}[style=bookOutput]
+# --- ros2 topic hz ---
+average rate: 10.002
+  min: 0.098s max: 0.102s std dev: 0.00112s window: 20
+
+# --- ros2 topic delay ---
+average delay: 0.002
+  min: 0.001s max: 0.004s std dev: 0.00081s window: 20
+\end{lstlisting}
+\end{BookPanel}
+
+逐行扫一眼这两段输出：\code{average rate: 10.002} 说明心跳稳稳卡在 10~Hz；\code{std dev: 0.00112s} 代表到达间隔的标准差（也就是抖动）只有约 1.1~ms；下面 \code{ros2 topic delay} 能算出来，是因为心跳消息类型 \code{std_msgs/msg/Header} 里自带发送端时间戳 \code{stamp}，当前同机回环平均延迟只有 2~ms。
+
+人工敲 CLI 适合临时看一眼，但真到无人挖掘机连续跑几小时时，总不能让人一直盯着终端。ROS~2 工业生态的做法是用标准消息 \code{diagnostic_msgs/msg/DiagnosticArray} 往 \code{diagnostics} 话题定时发布结构化体检单，用四档状态码一眼区分健康度：\code{OK (0)}、\code{WARN (1)}、\code{ERROR (2)} 和 \code{STALE (3)}。背后的四项定量指标定义如下：
+
+\begin{definition}{通信链路四项定量诊断指标}{06-03-link-metrics}
+设诊断节点在滑动窗口内连续收到 $M$ 条带源时间戳的消息，第 $k$ 条消息的发送时间戳为 $t_{\mathrm{hdr},k}$，接收端本机时钟记录的到达时刻为 $t_{\mathrm{rx},k}$，相邻到达间隔 $\Delta t_k = t_{\mathrm{rx},k} - t_{\mathrm{rx},k-1}$（$k=2,\dots,M$，$N=M-1$），期望发送频率为 $f_{\mathrm{exp}}$。则链路四项核心指标定义为：
+\begin{align}
+  f_{\mathrm{meas}} &= \frac{1}{\bar{\Delta t}} = \frac{N}{\sum_{k=2}^{M} \Delta t_k}, &
+  \sigma_{\Delta t} &= \sqrt{\frac{1}{N}\sum_{k=2}^{M}(\Delta t_k - \bar{\Delta t})^2}, \nonumber \\
+  \bar{\tau} &= \frac{1}{M}\sum_{k=1}^{M}(t_{\mathrm{rx},k} - t_{\mathrm{hdr},k}), &
+  p_{\mathrm{loss}} &= \max\!\left(0,\; 1 - \frac{f_{\mathrm{meas}}}{f_{\mathrm{exp}}}\right) \times 100\%.
+  \label{eq:06-03-link-metrics}
+\end{align}
+其中 $f_{\mathrm{meas}}$ 为实测到达频率，$\sigma_{\Delta t}$ 为周期到达抖动（Jitter），$\bar{\tau}$ 为窗口平均单向延迟，$p_{\mathrm{loss}}$ 为估算丢包率；若距最后一条消息的时间差 $t_{\mathrm{now}} - t_{\mathrm{rx},M} > T_{\mathrm{stale}}$，链路直接判为 \code{STALE}（失联陈旧）。
+\end{definition}
+
+\begin{note}
+\textbf{跨机时钟同步陷阱：}在开发机与 Joule~0 机载电脑跨主机联调时，单向延迟 $\tau_k = t_{\mathrm{rx},k} - t_{\mathrm{hdr},k}$ 只有在两台主机用 Chrony/NTP 或 PTP 对过表之后才可信。要是实测跑出 $\bar{\tau} < -5\,\mathrm{ms}$ 的“负延迟”，别怀疑物理定律——那说明发送端系统表走得比接收端快，先去同步两台机器的时钟。
+\end{note}
+
+\subsection{源码拆解、故障注入与排障矩阵}
+
+在写 \code{joule0_bringup} 时，我们刻意坚持了一条很省心的工程习惯：\keypoint{把纯数学/状态机核心与 ROS~2 通信外壳拆成两个文件}。统计逻辑放在纯 Python 模块 \code{link_metrics.py} 里，不导入 \code{rclpy}，几毫秒就能用 \code{unittest} 跑完各种边界测试；外层的 \code{link_diagnostics_node.py} 只管订阅心跳、喂时间戳、定时把评估结果打包发到 \code{diagnostics}。看看核心评估方法怎么写：
+
+\begin{BookPanel}{Python\quad 滑动窗口链路质量评估核心}{joule0\_bringup/link\_metrics.py}
+\begin{lstlisting}[style=bookSource]
+class LinkMetricsEvaluator:
+    def evaluate(self, now_sec: float) -> LinkStats:
+        if self._last_rx_sec is None:
+            return LinkStats(
+                'STALE', 0.0, 0.0, 0.0, 100.0, float('inf'), 'No messages received.'
+            )
+        age = max(0.0, float(now_sec) - self._last_rx_sec)
+        if age > self._stale_timeout:
+            return LinkStats(
+                'STALE', 0.0, 0.0, 0.0, 100.0, age,
+                f'Link stale for {age:.2f} s (> {self._stale_timeout:.2f} s).',
+            )
+
+        intervals = [
+            self._rx_times[i] - self._rx_times[i - 1]
+            for i in range(1, len(self._rx_times))
+            if self._rx_times[i] > self._rx_times[i - 1]
+        ]
+        mean_dt = sum(intervals) / len(intervals)
+        measured_hz = 1.0 / mean_dt if mean_dt > 0.0 else 0.0
+        jitter_ms = math.sqrt(
+            sum((dt - mean_dt) ** 2 for dt in intervals) / len(intervals)
+        ) * 1000.0
+        mean_lat_ms = (
+            sum(self._latencies_ms) / len(self._latencies_ms)
+            if self._latencies_ms else 0.0
+        )
+        drop_pct = max(0.0, (1.0 - measured_hz / self._expected_hz) * 100.0)
+
+        if mean_lat_ms < -5.0:
+            return LinkStats(
+                'WARN', measured_hz, jitter_ms, mean_lat_ms, drop_pct, age,
+                'Negative latency detected: check NTP/Chrony clock sync across hosts.',
+            )
+        if mean_lat_ms >= self._error_latency_ms:
+            return LinkStats(
+                'ERROR', measured_hz, jitter_ms, mean_lat_ms, drop_pct, age,
+                f'Excessive latency ({mean_lat_ms:.1f} ms >= {self._error_latency_ms:.1f} ms).',
+            )
+        if (measured_hz < self._min_ok_hz or jitter_ms > self._warn_jitter_ms
+                or mean_lat_ms >= self._warn_latency_ms):
+            return LinkStats(
+                'WARN', measured_hz, jitter_ms, mean_lat_ms, drop_pct, age,
+                f'Degraded link: {measured_hz:.1f} Hz, jitter {jitter_ms:.1f} ms, lat {mean_lat_ms:.1f} ms.',
+            )
+        return LinkStats('OK', measured_hz, jitter_ms, mean_lat_ms, drop_pct, age, 'Link nominal.')
+\end{lstlisting}
+\end{BookPanel}
+
+顺着行号拆解一下：\textbf{第 3--12 行}先做失联守卫，一条消息没收到或者最后一条超过 \code{_stale_timeout} 直接判 \code{STALE}；\textbf{第 14--28 行}把式~(\ref{eq:06-03-link-metrics}) 的四项指标逐一落成代码，注意 \code{if self._rx_times[i] > self._rx_times[i - 1]} 顺手过滤掉了异常的重复时间戳，避免除零；\textbf{第 30--45 行}按严重度从高到低给链路打分——先拦截跨机时钟不同步导致的负延迟，再判超时延 \code{ERROR}，接着判降级 \code{WARN}，全部过关才放行 \code{OK}。
+
+写完诊断节点，怎么在实验室里不用真拔网线就测出它的告警效果？我们在 \code{heartbeat_pub} 里内置了两个动态故障注入参数 \code{drop_rate} 和 \code{extra_delay_ms}，不需要 \code{sudo} 权限就能随时模拟丢包和拥塞；如果你在自己的 Ubuntu 宿主机上拥有管理员权限，还可以选做内核回环网卡 \code{lo} 的 \code{tc netem} 损伤测试（测完务必立刻清除规则）：
+
+\begin{BookPanel}{终端\quad 通过动态参数向心跳链路注入丢包与延迟}{Bash}
+\begin{lstlisting}[style=bookCommand]
+# 方案 A（推荐，无需 sudo）：软件故障注入
+ros2 param set /joule0/heartbeat_pub drop_rate 0.35
+ros2 param set /joule0/heartbeat_pub extra_delay_ms 120.0
+ros2 topic echo /joule0/diagnostics --once
+
+# 测完记得把链路恢复正常
+ros2 param set /joule0/heartbeat_pub drop_rate 0.0
+ros2 param set /joule0/heartbeat_pub extra_delay_ms 0.0
+
+# 方案 B（选做，仅限本机回环 lo，严禁作用于物理网卡）
+sudo tc qdisc add dev lo root netem delay 80ms 25ms loss 15%
+ros2 topic delay /joule0/safety/heartbeat
+sudo tc qdisc del dev lo root netem
+\end{lstlisting}
+\end{BookPanel}
+
+\begin{BookPanel}{运行结果\quad 注入 35\% 丢包与 120~ms 延迟后的诊断报文摘录}{DiagnosticArray}
+\begin{lstlisting}[style=bookOutput]
+status:
+- level: "\x01"
+  name: /joule0/link_diagnostics:safety/heartbeat
+  hardware_id: joule0_network_link
+  message: 'Degraded link: 6.4 Hz, jitter 48.2 ms, lat 121.3 ms.'
+  values:
+  - {key: measured_hz, value: '6.42'}
+  - {key: jitter_ms, value: '48.20'}
+  - {key: mean_latency_ms, value: '121.30'}
+  - {key: estimated_drop_pct, value: '35.8'}
+\end{lstlisting}
+\end{BookPanel}
+
+看返回里的 \texttt{level: "\textbackslash x01"}，它对应的正是 \code{DiagnosticStatus.WARN}（因为 ROS~2 的 \code{level} 字段类型是 \code{byte}，终端按十六进制字符打印，\texttt{\textbackslash x00} 是 OK、\texttt{\textbackslash x01} 是 WARN、\texttt{\textbackslash x02} 是 ERROR、\texttt{\textbackslash x03} 是 STALE），下面的 \code{measured_hz} 掉到了约 6.4~Hz、\code{mean_latency_ms} 涨到了约 121~ms；如果你把 \code{extra_delay_ms} 进一步拉到 \code{220.0}，\code{level} 立刻就会跳成 \texttt{\textbackslash x02}（\code{ERROR}）。把这一节最常遇到的四类排障套路收进表~\ref{tab:06-03-troubleshoot}，以后遇到同类问题可以直接按图索骥。
+
+\begin{troubleshoottable}{第 6 章通信拓扑与链路质量常见故障排查矩阵}{tab:06-03-troubleshoot}
+  话题发出后下游无响应 & 命名空间错配、话题拼写误差或只改了单端重映射 & \code{ros2 topic list -t} 与 \code{rqt_graph} & 源码改用相对名称，取消勾选 \code{Dead sinks} 核对闭环 \\
+  节点同名但互不可见 & 两侧 \code{ROS_DOMAIN_ID} 或发现范围不一致，或守护进程缓存旧表 & \code{ros2 doctor --report} 与 \code{env | grep ROS} & 统一域号与发现范围，执行 \code{ros2 daemon stop/start} \\
+  心跳在发但诊断判 \code{STALE} & 发布/订阅端 QoS 不兼容（如 \code{Deadline} 或 \code{Reliability} 冲突） & \code{ros2 topic info <topic> --verbose} & 确保发布端 \code{offered deadline} $\le$ 订阅端 \code{requested deadline} \\
+  链路报告负延迟（如 $-45\,\mathrm{ms}$） & 跨主机系统时钟未同步，或混用了 \code{use_sim_time} & \code{chronyc tracking} 与 \code{ros2 topic delay} & 跨机部署 Chrony/NTP 校时，统一时钟源设置 \\
+\end{troubleshoottable}
+
+现在我们能一键拉起系统、隔开不同小组，也能随时把通信链路的体检单抓出来看个明明白白。可接下来还有一个躲不开的问题：在同一个命名空间内部，如果自主规划节点和人工遥操作手柄同时在发速度指令，执行器到底该听谁的？下一节我们就用指令仲裁把控制权理顺。

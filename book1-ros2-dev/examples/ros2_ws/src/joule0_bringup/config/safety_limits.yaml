@@ -1,0 +1,10 @@
+# Layer 2: Safety envelope baseline (overrides Layer 1 defaults).
+# Do not relax latch or timeout rules without instructor review.
+/**/safety_gate:
+  ros__parameters:
+    heartbeat_timeout_sec: 0.50
+    cmd_timeout_sec: 0.40
+    # Conservative velocity caps (rad/s); URDF limits are [1.5, 1.2, 1.4, 1.6]
+    max_joint_vel_rad_s: [0.60, 0.45, 0.50, 0.60]
+    require_explicit_reset: true
+    reset_requires_zero_cmd: true

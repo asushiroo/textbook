@@ -1,0 +1,176 @@
+% =========================================================================
+\section{命名空间隔离与话题重映射（多机与多组实验防冲突）}
+\label{sec:06-02}
+
+把十个没有做隔离的 ROS~2 小组放进同一个实验室 Wi-Fi，就像让十个施工班组共用同一台对讲机频道：A 组同学刚对着麦喊一声“动臂抬起”，B 组桌面上的 Joule~0 听见一模一样的话题名，也跟着动起来了。反过来，在真实矿山现场（对应第二册的挖-运多机协同场景），同一台主机或同一局域网下又确实需要同时调度两台设备，并且让它们互相读取状态。既要“该隔开的彻底隔开”，又要“该协同的井水不犯河水”，靠的就是这一节要讲的三层机制：\code{ROS_DOMAIN_ID}、命名空间（Namespace）与话题重映射（Remapping）。
+
+\subsection{动手先行：同域双组零冲突编排体验}
+
+我们先在同一台电脑上同时拉起 \code{/group_a} 和 \code{/group_b} 两套一模一样的安全控制栈，看看怎么做到只让 A 组动、B 组纹丝不动。打开终端 A，先收紧本机发现范围并指定独立域编号，再启动双组编排文件：
+
+\begin{BookPanel}{终端 A\quad 设定隔离域并启动双组并行栈}{Bash}
+\begin{lstlisting}[style=bookCommand]
+export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+export ROS_DOMAIN_ID=46
+ros2 launch joule0_bringup multi_group.launch.py
+\end{lstlisting}
+\end{BookPanel}
+
+紧接着在终端 B 里使用\textbf{完全相同的环境变量}，先列出当前节点，再只给 \code{/group_a} 解锁并打开它的自主模拟源，最后分别查看两组的最终输出话题：
+
+\begin{BookPanel}{终端 B\quad 仅驱动 \texttt{/group\_a} 并对比两组输出}{Bash}
+\begin{lstlisting}[style=bookCommand]
+export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+export ROS_DOMAIN_ID=46
+
+ros2 node list
+ros2 service call /group_a/safety/reset_estop std_srvs/srv/Trigger "{}"
+ros2 param set /group_a/mock_auto_cmd enabled true
+ros2 topic echo /group_a/actuator/joint_vel_cmd --once
+ros2 topic echo /group_b/actuator/joint_vel_cmd --once
+\end{lstlisting}
+\end{BookPanel}
+
+\begin{BookPanel}{运行结果\quad 双组隔离节点清单与输出对比}{Output}
+\begin{lstlisting}[style=bookOutput]
+# --- ros2 node list (摘录) ---
+/group_a/cmd_arbiter
+/group_a/safety_gate
+/group_b/cmd_arbiter
+/group_b/safety_gate
+
+# --- /group_a/actuator/joint_vel_cmd ---
+header:
+  frame_id: NORMAL
+name: [turret_joint, boom_joint, arm_joint, bucket_joint]
+velocity: [0.2, 0.1, 0.0, 0.0]
+
+# --- /group_b/actuator/joint_vel_cmd ---
+header:
+  frame_id: LATCHED_STOP
+name: [turret_joint, boom_joint, arm_joint, bucket_joint]
+velocity: [0.0, 0.0, 0.0, 0.0]
+\end{lstlisting}
+\end{BookPanel}
+
+先别急着深究 \code{reset_estop} 和 \code{LATCHED_STOP} 背后的状态机细节（6.5 节我们会逐行拆解），这里你先看清结果里的两处关键现象：第一，虽然两套节点跑的是同一份可执行程序，但在 \code{ros2 node list} 里已经清晰分家成了 \code{/group_a/*} 和 \code{/group_b/*}；第二，\code{/group_a/actuator/joint_vel_cmd} 已经带着 \code{NORMAL} 状态稳定输出 \code{[0.2, 0.1, 0.0, 0.0]}，而隔壁的 \code{/group_b/actuator/joint_vel_cmd} 全程维持全零速度与 \code{LATCHED_STOP}，丝毫没有受到干扰。另外你可能也注意到了，6.1 节里安全门的输出明明叫 \code{cmd/safe_joint_vel}，这里怎么变成了 \code{actuator/joint_vel_cmd}？那正是话题重映射在起作用。
+
+\subsection{名称解析规则与三层隔离机制选型}
+
+想让命名空间真正生效，你在写节点代码时就得守住 ROS~2 的\keypoint{名称解析（Name Resolution）}规矩。一个斜杠之差，就会让整个隔离前功尽弃：
+
+\begin{definition}{ROS~2 资源名称三类解析规则}{06-02-name-resolution}
+假设某节点位于命名空间 \code{/group_a}，节点名为 \code{safety_gate}，源码里访问的话题、服务或动作名按前缀分为三类：
+\begin{itemize}
+  \item \textbf{相对名称（Relative Name，无前导斜杠）：}例如 \code{cmd/safe_joint_vel}，运行时自动拼接所在命名空间，解析为 \code{/group_a/cmd/safe_joint_vel}。\textbf{业务节点源码应一律优先使用相对名称。}
+  \item \textbf{全局名称（Global Name，以 \texttt{/} 开头）：}例如 \code{/cmd/safe_joint_vel}，会无视外层命名空间，直接挂在根路径下。除了仿真时钟 \code{/clock}、全局坐标树 \code{/tf} 等极少数公共总线外，在普通业务节点里硬编码全局名称会直接破坏多机隔离。
+  \item \textbf{私有名称（Private Name，以 \texttt{\textasciitilde/} 开头）：}例如 \code{~/debug_state}，会自动展开为 \code{/group_a/safety_gate/debug_state}，适合承载只属于本节点的内部调试接口。
+\end{itemize}
+\end{definition}
+
+看到这里你可能会问：既然有命名空间，为什么前面还要配 \code{ROS_DOMAIN_ID}？三者各自管什么、什么时候该用哪一层？表~\ref{tab:06-02-isolation} 把它们的边界摊开对比了一遍。
+
+\begin{table}[htbp]
+\centering
+\caption{ROS~2 三层隔离与解耦机制工程选型对照表}
+\label{tab:06-02-isolation}
+\small
+\begin{tabularx}{\linewidth}{L{0.21\linewidth}L{0.19\linewidth}L{0.27\linewidth}Y}
+\toprule
+隔离 / 解耦机制 & 作用层次 & 典型适用场景 & 局限与注意事项 \\
+\midrule
+\code{ROS_DOMAIN_ID} 与发现范围 & DDS 传输与发现层（环境变量） & 实验室同一局域网多组各自调试；离线回放安全隔离 & 不同域之间\textbf{彻底不可见}；建议取 1--101，ROS~2 Jazzy 中用 \code{ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST} 替代旧版 \code{ROS_LOCALHOST_ONLY} \\
+命名空间 \code{PushRosNamespace} & 计算图逻辑路径层 & 单机双组对照测试；同域内多台挖掘机与矿卡协同调度 & 同域内彼此可见，方便跨命名空间协作；要求源码用相对名且 YAML 用 \code{/**/} 通配 \\
+重映射 \code{remappings} & 单个节点接口接线层 & 把通用输出 \code{cmd/safe_joint_vel} 接到真机或仿真实际话题 & 发布端与订阅端须成对匹配；只改一端会造成静默断链 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{remark}
+在实验室多人共用网络时，请牢记一条顺口溜：\keypoint{“外层用 \code{ROS_DOMAIN_ID} 把小组彻底隔开，内层用命名空间区分单组内的多台设备或对照组，末端靠重映射把通用程序接到真实驱动或仿真话题上。”}
+\end{remark}
+
+\subsection{源码拆解：复用模板实现双组隔离与接口重映射}
+
+回到刚才跑通的双组实验，其实我们根本没有重写一遍那 100 多行编排代码。图~\ref{fig:06-02-ns-remap} 展示了双组编排的逻辑拓扑：\code{multi_group.launch.py} 直接把 6.1 节写好的 \code{joule0_system.launch.py} 当成可复用模板实例化了两次，只是每次传入不同的 \code{robot_ns}，再统一把输出重映射为 \code{actuator/joint_vel_cmd}。
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[node distance=4mm and 6mm, >=Stealth]
+  % Group A
+  \node[block, text width=24mm] (a_arb) {\texttt{cmd\_arbiter}};
+  \node[block, text width=24mm, right=7mm of a_arb, draw=safetyred, fill=safetyred!5] (a_gate) {\texttt{safety\_gate}};
+  \node[topicbox, text width=54mm, right=11mm of a_gate] (a_out) {\texttt{/group\_a/actuator/joint\_vel\_cmd}};
+  \draw[ctrlflow] (a_arb) -- (a_gate);
+  \draw[ctrlflow] (a_gate) -- node[above, font=\scriptsize]{重映射} (a_out);
+  \node[draw=main, dashed, rounded corners=3pt, inner sep=5.5pt,
+        fit=(a_arb)(a_gate)(a_out),
+        label={[anchor=south west, font=\footnotesize\bfseries, text=main]north west:命名空间 \texttt{/group\_a}}] (boxA) {};
+
+  % Group B
+  \node[block, text width=24mm, below=20mm of a_arb] (b_arb) {\texttt{cmd\_arbiter}};
+  \node[block, text width=24mm, right=7mm of b_arb, draw=safetyred, fill=safetyred!5] (b_gate) {\texttt{safety\_gate}};
+  \node[topicbox, text width=54mm, right=11mm of b_gate] (b_out) {\texttt{/group\_b/actuator/joint\_vel\_cmd}};
+  \draw[ctrlflow] (b_arb) -- (b_gate);
+  \draw[ctrlflow] (b_gate) -- node[above, font=\scriptsize]{重映射} (b_out);
+  \node[draw=third, dashed, rounded corners=3pt, inner sep=5.5pt,
+        fit=(b_arb)(b_gate)(b_out),
+        label={[anchor=south west, font=\footnotesize\bfseries, text=third]north west:命名空间 \texttt{/group\_b}}] (boxB) {};
+
+  % Isolation barrier line
+  \draw[safetyred!70, dotted, line width=1pt] ([yshift=-5.5mm]boxA.south west) -- ([yshift=-5.5mm]boxA.south east)
+        node[midway, fill=white, inner sep=2pt, font=\scriptsize, text=safetyred] {同域双栈逻辑隔离：话题、服务与参数完全不串台};
+\end{tikzpicture}
+\caption{通过 \texttt{PushRosNamespace} 与 \texttt{remappings} 复用同一套节点实现双组隔离}
+\label{fig:06-02-ns-remap}
+\end{figure}
+
+看看 \code{launch/multi_group.launch.py} 的完整实现，总共不到 35 行：
+
+\begin{BookPanel}{Python\quad 同域双组零冲突编排脚本}{launch/multi\_group.launch.py}
+\begin{lstlisting}[style=bookSource]
+from launch import LaunchDescription
+from launch.actions import IncludeLaunchDescription
+from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import PathJoinSubstitution
+from launch_ros.substitutions import FindPackageShare
+
+
+def generate_launch_description() -> LaunchDescription:
+    system_launch = PathJoinSubstitution([
+        FindPackageShare('joule0_bringup'), 'launch', 'joule0_system.launch.py'
+    ])
+
+    group_a = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(system_launch),
+        launch_arguments={
+            'robot_ns': 'group_a',
+            'profile': 'lab_bench',
+            'use_description': 'false',
+            'enable_mock_sources': 'true',
+            'hw_cmd_topic': 'actuator/joint_vel_cmd',
+        }.items(),
+    )
+
+    group_b = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(system_launch),
+        launch_arguments={
+            'robot_ns': 'group_b',
+            'profile': 'lab_bench',
+            'use_description': 'false',
+            'enable_mock_sources': 'true',
+            'hw_cmd_topic': 'actuator/joint_vel_cmd',
+        }.items(),
+    )
+
+    return LaunchDescription([group_a, group_b])
+\end{lstlisting}
+\end{BookPanel}
+
+拆开来看，这里只有两步动作：第 9--11 行先拼出单机主控 Launch 的安装路径；第 13--33 行连续调用两次 \code{IncludeLaunchDescription}，分别把 \code{robot_ns} 设为 \code{group_a} 与 \code{group_b}，同时把 \code{hw_cmd_topic} 改写成相对路径 \code{actuator/joint_vel_cmd}。由于 \code{joule0_system.launch.py} 内部已经用 \code{PushRosNamespace(robot_ns)} 包住了所有节点，且给 \code{safety_gate} 配了 \code{remappings=[('cmd/safe_joint_vel', hw_cmd_topic)]}，运行时两条输出话题就会自动展开为 \code{/group_a/actuator/joint_vel_cmd} 和 \code{/group_b/actuator/joint_vel_cmd}。将来接入 Joule~0 真机或者第 7 章的 MuJoCo 桥接节点时，如果对方订阅的驱动话题叫别的名字，你只需要改一下 \code{hw_cmd_topic:=...}，不用动安全门一行源码。
+
+\begin{note}
+有两个排障现场高频坑值得提前记下：第一，在终端里改完 \code{ROS_DOMAIN_ID} 后，如果敲 \code{ros2 node list} 还是看见旧域里的“幽灵节点”，通常是因为 ROS~2 后台守护进程缓存了旧的发现表，依次运行 \code{ros2 daemon stop} 和 \code{ros2 daemon start} 即可刷新；第二，话题重映射只改了发布端却忘了改订阅端，系统不会报错，而是静默断链。
+\end{note}
+
+话说到这儿，如果真的不小心把重映射拼错了一个字母，或者实验室 Wi-Fi 突然抖动丢包，节点既不崩溃也不弹窗，挖掘机却一动不动，你该怎么在两分钟内锁定病因？这就轮到下一节的调试诊断工具登场了。

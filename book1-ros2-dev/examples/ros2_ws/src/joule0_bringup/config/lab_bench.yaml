@@ -1,0 +1,13 @@
+# Layer 3a: Lab bench / teaching debug profile (low-speed, fault-injection ready).
+/**/cmd_arbiter:
+  ros__parameters:
+    release_hold_sec: 0.40
+
+/**/safety_gate:
+  ros__parameters:
+    heartbeat_timeout_sec: 0.60
+    max_joint_vel_rad_s: [0.35, 0.30, 0.35, 0.40]
+
+/**/link_diagnostics:
+  ros__parameters:
+    stale_timeout_sec: 0.60
