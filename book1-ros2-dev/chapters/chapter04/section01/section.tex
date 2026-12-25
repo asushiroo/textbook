@@ -1,307 +1,9 @@
 \section{话题（Topic）发布/订阅与设备状态/控制指令流}
 \label{sec:04-01}
-
 \begingroup
 \tcbset{joule code panel/.append style={unbreakable}}
-让小海龟向前走，给它一个速度就行了。要让它停在 $(1,1)$ 附近，还需要知道什么？我们先给小海龟发一条速度指令，再用两段随书程序分别让它画圆、走到指定位置。留意两段程序的区别，哪一段需要知道小海龟走到了哪里？
 
-\subsection{启动小海龟，找出两个话题}
-
-在装有 ROS~2 Jazzy 桌面版的 Ubuntu 24.04 上，进入第一册根目录 \code{book1-ros2-dev}，并排打开两个 Bash 终端。左边的 A 只运行仿真器，右边的 B 用来查看消息和运行程序。仿真器会另外弹出一个绘图窗口。
-
-\begin{BookPanel}{终端 A、B\quad 各执行一次，限定在本机通信}{Bash}
-\begin{lstlisting}[style=bookCommand]
-source /opt/ros/jazzy/setup.bash
-export ROS_DOMAIN_ID=51
-export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
-unset ROS_STATIC_PEERS
-echo "$ROS_DISTRO $ROS_DOMAIN_ID"
-\end{lstlisting}
-\end{BookPanel}
-
-两边都应显示 \code{jazzy 51}。新开的终端不会继承另一个窗口里刚设置的变量。中途换了窗口，记得在新窗口重做这一步。
-
-\begin{BookPanel}{终端 A\quad 启动仿真器}{Bash}
-\begin{lstlisting}[style=bookCommand]
-ros2 run turtlesim turtlesim_node
-\end{lstlisting}
-\end{BookPanel}
-
-看到蓝色窗口中央的小海龟了吗？让 A 保持运行。接下来，除非特别说明，命令都在 B 中执行。
-
-\begin{BookPanel}{终端 B\quad 列出话题名及消息类型}{Bash}
-\begin{lstlisting}[style=bookCommand]
-ros2 topic list -t
-\end{lstlisting}
-\end{BookPanel}
-
-选出带有 \code{turtle1} 的两行。方括号左边是话题名，括号内是消息类型。
-
-\begin{BookPanel}{输出\quad 与运动有关的两行}{终端}
-\begin{lstlisting}[style=bookOutput]
-/turtle1/pose [turtlesim/msg/Pose]
-/turtle1/cmd_vel [geometry_msgs/msg/Twist]
-\end{lstlisting}
-\end{BookPanel}
-
-\code{pose} 表示位姿，包括平面位置和朝向。\code{cmd_vel} 是速度指令。小海龟此刻静止不动，哪一个话题上已经有消息了？
-
-\subsection{先读位姿，再发速度}
-
-\paragraph{（1）查看谁在发布，谁在订阅}
-先别急着让小海龟动起来。在只有仿真器运行的情况下，依次查看两个话题的端点数量。
-
-\begin{BookPanel}{终端 B\quad 查看两个话题的连接情况}{Bash}
-\begin{lstlisting}[style=bookCommand]
-ros2 topic info /turtle1/pose
-ros2 topic info /turtle1/cmd_vel
-\end{lstlisting}
-\end{BookPanel}
-
-把两次输出放在一起读。每组三行依次给出消息类型、发布者数量和订阅者数量。
-
-\begin{BookPanel}{输出\quad 上面一组为位姿，下面一组为速度指令}{终端}
-\begin{lstlisting}[style=bookOutput]
-Type: turtlesim/msg/Pose
-Publisher count: 1
-Subscription count: 0
-
-Type: geometry_msgs/msg/Twist
-Publisher count: 0
-Subscription count: 1
-\end{lstlisting}
-\end{BookPanel}
-
-仿真器向外发布位姿，同时订阅速度指令。第二组中的 0 说明还没有程序给小海龟发指令。第一组中的 0 则说明这时还没有程序接收位姿。下面给它加一个订阅者。
-
-\begin{BookPanel}{终端 B\quad 只接收一条位姿}{Bash}
-\begin{lstlisting}[style=bookCommand]
-ros2 topic echo /turtle1/pose --once
-\end{lstlisting}
-\end{BookPanel}
-
-选项 \code{--once} 让命令收到一条消息就退出。刚启动仿真器时，读到的位姿如下。
-
-\begin{BookPanel}{输出\quad 小海龟的初始状态}{终端}
-\begin{lstlisting}[style=bookOutput]
-x: 5.544444561004639
-y: 5.544444561004639
-theta: 0.0
-linear_velocity: 0.0
-angular_velocity: 0.0
-\end{lstlisting}
-\end{BookPanel}
-
-前两行给出横、纵坐标。第三行的朝向角 $\theta=0$，说明小海龟正朝着 $x$ 轴正方向，也就是窗口右侧。最后两行是线速度和角速度，两者都为零。静止的小海龟照样可以发布位姿。
-
-\paragraph{（2）向前走一步}
-如果此时只给一个向前的速度，哪个坐标会变？先记下你的判断，再执行下面的命令。
-
-\begin{BookPanel}{终端 B\quad 沿小海龟自身的前方发送一次速度指令}{Bash}
-\begin{lstlisting}[style=bookCommand]
-ros2 topic pub --once /turtle1/cmd_vel geometry_msgs/msg/Twist \
-  '{linear: {x: 1.0}}'
-\end{lstlisting}
-\end{BookPanel}
-
-这次只发一条指令，前进速度为 1，角速度默认为零。等小海龟停稳，再执行一次 \code{ros2 topic echo /turtle1/pose --once}。
-
-\begin{BookPanel}{输出\quad 一次直行结束后的位姿}{终端}
-\begin{lstlisting}[style=bookOutput]
-x: 6.5524444580078125
-y: 5.544444561004639
-theta: 0.0
-linear_velocity: 0.0
-angular_velocity: 0.0
-\end{lstlisting}
-\end{BookPanel}
-
-这次 $x$ 增加了约 $1.008$，$y$ 和 $\theta$ 没变。为什么线速度又变成了零？仿真器收到速度指令后让小海龟运动了一小段时间，随后因没有收到后续指令而停车。这里的 $1.0$ 给定的是速度。要走多远，还取决于这个速度持续了多久。
-
-\begin{definition}{话题}{04-01-topic}
-话题是 ROS~2 中按名称区分的消息通道。发布者向话题发送指定类型的消息，订阅者从话题接收消息。同一话题允许多个发布者和多个订阅者，通信双方的消息类型和服务质量策略需要相容。
-\end{definition}
-
-\paragraph{（3）同一份位姿能让两个程序同时读吗}
-在 B 执行 \code{ros2 topic echo /turtle1/pose}，观察几秒后按 \code{Ctrl+C}。现在想一边接收位姿，一边统计接收频率，又不想再开一个终端，可以让两个订阅者在后台运行一会儿。
-
-\begin{BookPanel}{终端 B\quad 让两个订阅者同时工作}{Bash}
-\begin{lstlisting}[style=bookCommand]
-timeout -s INT 12s ros2 topic echo /turtle1/pose > /dev/null &
-timeout -s INT 8s ros2 topic hz /turtle1/pose &
-sleep 3
-ros2 topic info /turtle1/pose
-\end{lstlisting}
-\end{BookPanel}
-
-整组一起执行。前两行末尾的 \code{&} 让两个命令在后台运行。第一个接收位姿，把输出送到 \code{/dev/null} 以免刷屏。第二个统计接收频率。等待 3 秒，让两个订阅者都被发现，再查端点数量。
-
-\begin{BookPanel}{输出\quad 在测频结果中找到端点数量（节选）}{终端}
-\begin{lstlisting}[style=bookOutput]
-average rate: 62.501
-    min: 0.015s max: 0.016s std dev: 0.00040s window: 127
-Type: turtlesim/msg/Pose
-Publisher count: 1
-Subscription count: 2
-\end{lstlisting}
-\end{BookPanel}
-
-发布者仍然只有 1 个，订阅者却有了 2 个。仿真器只需发布一份位姿，两个程序便能各自接收。这一轮每秒约收到 62.5 条，相邻消息间隔约为 $0.016$ 秒。若起初提示未发现话题，随后已有统计值，可以继续。
-
-\code{timeout} 分别在第 8 秒结束测频、第 12 秒结束位姿接收。等两个后台任务都退出后，按回车，再执行最后一行，订阅者数量应回到 0。
-
-若稍后看到两行 \code{Exit 124}，请看同一行后面的命令名。\code{timeout} 到时便会结束相应的订阅命令并返回 124。Bash 有时等到下一次显示提示符才报告结果，恰好把这两行排在编译输出之后。判断编译是否成功，要看 \code{colcon} 自己的汇总行。
-
-小海龟一直停着，为什么还有这么多消息？仿真器会连续发布位姿。即使两次坐标相同，也可能是两次独立的观测。\code{Pose} 没有采样时间戳，单凭坐标相同，无法断定收到的是重复采样。
-
-\subsection{运行随书程序，让小海龟画圆}
-
-刚才只发了一次指令。要让小海龟持续转弯，可以定时发送同样的速度。本节采用桑欣《ROS 2 机器人开发：从入门到实践》第 3 章的两个 C++ 示例。打开随书代码目录 \code{ros2bookcode-master}，在 \code{chapt3/topic_ws/src/demo_cpp_topic/src} 下找到 \code{turtle_circle.cpp} 和 \code{turtle_control.cpp}。
-
-\paragraph{（1）构建示例包}
-把随书代码解压到仓库中以 \code{ref/01} 开头的参考书目录下，保留 \code{ros2bookcode-master} 这一层。若解压在其他位置，先用 \code{export ROSBOOK_SRC="/path/to/ros2bookcode-master"} 指定这个目录的绝对路径，路径中有空格时加双引号。
-
-\begin{BookPanel}{终端 B\quad 首次构建并加载示例包}{Bash}
-\begin{lstlisting}[style=bookCommand]
-bash examples/chapter04/build41.bash
-source examples/ros2_ws/install/local_setup.bash
-ros2 pkg executables demo_cpp_topic
-\end{lstlisting}
-\end{BookPanel}
-
-脚本用 \code{colcon} 编译原书示例包。出现 \code{1 package finished} 后再执行后两行。确认列表中有 \code{turtle_circle} 和 \code{turtle_control}。新开 B 时，设置通信域后重做第二行。
-
-\paragraph{（2）观察轨迹}
-先用 \code{/reset} 让小海龟回到窗口中央。第一行返回 \code{Empty_Response()} 后再执行第二行。
-
-\begin{BookPanel}{终端 B\quad 复位后启动画圆程序}{Bash}
-\begin{lstlisting}[style=bookCommand]
-ros2 service call /reset std_srvs/srv/Empty '{}'
-ros2 run demo_cpp_topic turtle_circle
-\end{lstlisting}
-\end{BookPanel}
-
-若第一行报 \code{The passed service type is invalid}，先检查 \code{Empty} 与后面一对单引号之间的空格。空格把服务类型和请求内容分成两个参数。少了它，Bash 会把两者拼在一起。
-
-观察十几秒，看看小海龟能否绕回起点。B 没有输出时，可以从窗口里不断延长的白线判断它是否在运动。
-
-\paragraph{（3）从发布者读到定时器}
-打开 \code{turtle_circle.cpp}，先看构造函数。先找话题名，再找定时周期。这里给消息类型和回调函数分别取一个短名。
-
-\begin{BookPanel}{C++\quad 创建速度发布者，注册定时回调（改写）}{turtle\_circle.cpp}
-\begin{lstlisting}[style=bookSource,language=C++]
-using Twist = geometry_msgs::msg::Twist;
-publisher_ = create_publisher<Twist>("/turtle1/cmd_vel", 10);
-auto tick = std::bind(&TurtleCircle::timer_callback, this);
-timer_ = create_wall_timer(1000ms, tick);
-\end{lstlisting}
-\end{BookPanel}
-
-第一行给消息类型取了一个短名。第二行指定话题和队列深度，末尾的 10 表示最多保留最近 10 条消息。第三行把回调函数绑定到当前节点。决定发送频率的是第四行的 \code{1000ms}，定时器每秒调用一次下面的函数。
-
-\begin{BookPanel}{C++\quad 给定前进和转弯的速度（改写）}{turtle\_circle.cpp}
-\begin{lstlisting}[style=bookSource,language=C++]
-void timer_callback()
-{
-  geometry_msgs::msg::Twist speed;
-  speed.linear.x = 1.0;
-  speed.angular.z = 0.5;
-  publisher_->publish(speed);
-}
-\end{lstlisting}
-\end{BookPanel}
-
-前进速度和转弯速度装在同一条消息里。小海龟一边向前走，一边逆时针转向。即使它已经绕了一整圈，下一次回调仍会发出相同的指令。
-
-\begin{example}[转一圈要多久]
-若小海龟以线速度 $v=1.0$、角速度 $\omega=0.5\,\mathrm{rad/s}$ 做匀速圆周运动，轨迹半径和绕行一周的时间各是多少？
-\end{example}
-\begin{solution}
-半径 $r=v/|\omega|=2$，转一周需要 $T=2\pi/|\omega|\approx12.57\,\mathrm{s}$。从小海龟开始移动时计时。定时器首次触发前的等待时间不计入绕行时间。
-\end{solution}
-
-在 B 按 \code{Ctrl+C} 结束画圆程序，等小海龟停下。源码末尾的 \code{turtle_square} 是节点名，运行时使用的可执行文件名仍是 \code{turtle_circle}。画圆程序一直按固定周期给出相同的速度。即使小海龟偏离了预想的轨迹，这段程序也无从得知。怎样才能让它自己判断还要走多远？
-
-\subsection{订阅位姿，让小海龟走到指定位置}
-
-\paragraph{（1）看一看速度由谁决定}
-把目标设在 $(1,1)$，这正是 \code{turtle_control.cpp} 中给定的目标。程序订阅位姿，每收到一条消息，就根据当前位置和朝向重新计算速度。沿着图~\ref{fig:04-01-flow} 中的箭头走一圈，就能看出下一条指令怎样受到上一次运动结果的影响。
-
-\begin{figure}[htbp]
-\centering
-\begin{tikzpicture}[font=\small,box/.style={draw=structurecolor,rounded corners=3pt,fill=structurecolor!5,minimum width=3.2cm,minimum height=1.9cm,align=center}]
-\node[box] (sim) at (0,0) {仿真器\\\texttt{/turtlesim}};
-\node[box] (ctrl) at (10,0) {控制节点\\\texttt{/turtle\_controller}};
-\draw[->,>=stealth,thick,structurecolor] (1.6,.47) -- node[above]{\texttt{/turtle1/pose}} node[below]{位姿 \texttt{Pose}} (8.4,.47);
-\draw[<-,>=stealth,thick,main] (1.6,-.47) -- node[below]{\texttt{/turtle1/cmd\_vel}} node[above]{速度 \texttt{Twist}} (8.4,-.47);
-\end{tikzpicture}
-\caption{仿真器与控制节点之间的消息流向}
-\label{fig:04-01-flow}
-\end{figure}
-
-\begin{BookPanel}{终端 B\quad 从窗口中央出发，向目标点运动}{Bash}
-\begin{lstlisting}[style=bookCommand]
-ros2 service call /reset std_srvs/srv/Empty '{}'
-ros2 run demo_cpp_topic turtle_control
-\end{lstlisting}
-\end{BookPanel}
-
-先看小海龟的朝向，再看 B 中不断打印的坐标。开始时，小海龟在原地转向，坐标几乎不变。接着它向左下方前进，越靠近目标，走得越慢。停下来以后，B 为什么还在打印坐标？
-
-在构造函数中找到 \code{create_subscription}。它把 \code{/turtle1/pose} 上的消息交给位姿回调。每收到一条位姿，回调就先打印当前位置，再判断下一步怎样走。停车只改变了速度，仿真器仍在发布位姿，因而回调会继续执行。
-
-\paragraph{（2）对照代码解释这三个阶段}
-打开 \code{turtle_control.cpp}，找到位姿回调函数 \code{on_pose_received_}。它先创建一条各分量为零的速度消息，再算出到目标的距离 \code{distance} 和目标方向与当前朝向之差 \code{angle}。把判断条件展开，可以写成下面的形式。
-
-\begin{BookPanel}{C++\quad 根据距离和方向选择速度（改写）}{turtle\_control.cpp}
-\begin{lstlisting}[style=bookSource,language=C++]
-geometry_msgs::msg::Twist message;
-const double turn = std::abs(angle);
-if (distance > 0.1 && turn > 0.2) {
-  message.angular.z = turn;
-} else if (distance > 0.1) {
-  message.linear.x = std::min(max_speed_, k_ * distance);
-}
-velocity_publisher_->publish(message);
-\end{lstlisting}
-\end{BookPanel}
-
-距离大于 $0.1$ 时，先判断方向。角度差的绝对值超过 $0.2\,\mathrm{rad}$，程序只设置角速度，小海龟原地转向。注意原例把绝对值直接赋给角速度，所以它转向时总是沿正方向转，不一定走最短的转向路径。
-
-方向对准后，程序只给线速度。取比例系数 \code{k_} 为 1，速度上限 \code{max_speed_} 为 3。离目标还有 5 个单位时，线速度被限制为 3。只剩 0.5 个单位时，线速度便降为 0.5。
-
-距离小于或等于 $0.1$ 时，两个分支的条件都不成立。此时程序仍会执行最后一行，把这次回调中新建的零速度消息发出去。
-
-\paragraph{（3）用位姿检验是否到达}
-等坐标稳定后，在 B 按 \code{Ctrl+C} 停止控制程序，保留 A。回到命令提示符后再读取一条位姿。
-
-\begin{BookPanel}{终端 B\quad 读取停止后的位姿}{Bash}
-\begin{lstlisting}[style=bookCommand]
-ros2 topic echo /turtle1/pose --once
-\end{lstlisting}
-\end{BookPanel}
-
-下面是图~\ref{fig:04-01-runs} 右图所示实验的最终读数。每次运行的停止位置可能略有不同。
-
-\begin{BookPanel}{输出\quad 到达目标附近后的位姿}{终端}
-\begin{lstlisting}[style=bookOutput]
-x: 0.9931405186653137
-y: 1.0890833139419556
-theta: -1.7099816799163818
-linear_velocity: 0.0
-angular_velocity: 0.0
-\end{lstlisting}
-\end{BookPanel}
-
-小海龟停住了，可是 $y$ 坐标还大于 1。把前两行代入程序使用的距离公式：
-\[
- d=\sqrt{(1-x)^2+(1-y)^2}
-   \approx\sqrt{0.00686^2+(-0.08908)^2}
-   \approx 0.08935<0.1 .
-\]
-这次 $d\leq 0.1$，两项速度也都是零，符合程序的停车条件。若只看速度，刚启动时的小海龟也静止不动。若只看横坐标，又会漏掉纵向偏差。请用自己的数据算一次，再在 A 按 \code{Ctrl+C} 退出仿真器。
-
-\subsection{对照两条轨迹，辨认开环与闭环}
+图~\ref{fig:04-01-runs} 中的两只小海龟都从窗口中央出发。左边的小海龟绕了一圈，回到起点后还会继续走。右边的小海龟只走了一小段弯路，到达左下方的目标附近就停了。两段程序发给仿真器的都是速度指令。为什么一段能判断何时停车，另一段却不知道自己已经绕了一圈？
 
 \begin{figure}[H]
 \centering
@@ -317,44 +19,215 @@ angular_velocity: 0.0
 \label{fig:04-01-runs}
 \end{figure}
 
-左图的白线已经闭合，程序却不知道自己画完了一圈。右图的白线没有闭合，控制节点却能根据位姿判断何时停车。判断控制方式时，要看运动结果有没有参与下一条指令的计算。
+\subsection{一个节点为什么既能发布又能订阅}
+
+第 3 章介绍了节点。现在把小海龟的运动仿真和速度计算分别交给两个节点。仿真器知道小海龟此刻的位置和朝向，控制节点知道目标在哪里。要判断离目标还有多远，控制节点得先从仿真器取得当前位置。算好下一步的速度后，它还得把结果送回去。
+
+\begin{definition}{话题}{04-01-topic}
+话题（Topic）是 ROS~2 中按名称区分的消息通道。向话题发送消息的通信端称为发布者，接收消息的通信端称为订阅者。发布者和订阅者都由节点创建。话题名用来区分通道，消息类型规定一条消息包含哪些字段以及各字段的数据类型。
+\end{definition}
+
+沿图~\ref{fig:04-01-flow} 上方的箭头看，仿真器是位姿的发布方，控制节点是订阅方。沿下方的箭头看，两者的角色恰好互换。可见，判断谁发布、谁订阅，得先说清楚讨论的是哪一个话题。
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\small,box/.style={draw=structurecolor,rounded corners=3pt,fill=structurecolor!5,minimum width=3.2cm,minimum height=2.3cm,align=center}]
+\node[box] at (0,0) {仿真器\\\texttt{/turtlesim}};
+\node[box] at (10,0) {定点控制节点\\\texttt{/go\_to}};
+\draw[->,>=stealth,thick,structurecolor] (1.6,.65) -- node[above]{\texttt{/turtle1/pose}} node[below]{位姿反馈 \texttt{Pose}} (8.4,.65);
+\draw[<-,>=stealth,thick,main] (1.6,-.65) -- node[below]{\texttt{/turtle1/cmd\_vel}} node[above]{速度指令 \texttt{Twist}} (8.4,-.65);
+\end{tikzpicture}
+\caption{定点控制中两条话题的消息流向}
+\label{fig:04-01-flow}
+\end{figure}
+
+假如再增加一个记录轨迹的节点，控制程序需要把收到的位姿转发给它吗？记录节点只要订阅同一个位姿话题，就能独立接收消息。仿真器无须为每个接收方另起一个话题。此时位姿话题有 1 个发布者和 2 个订阅者。记录节点退出时，控制节点仍可继续工作。这就是话题的\textbf{一对多通信}。
+
+发布者怎样找到订阅者？在同一通信域内，彼此可发现的节点会交换端点信息。话题名和消息类型相同，服务质量策略也相容，两个端点才能匹配。发送方不用在每条消息里写明接收者的名字。首次订阅时可能要稍等片刻，因为发现和匹配需要时间。
+
+\subsection{怎样读懂状态与指令}
+
+\paragraph{（1）状态回答“现在怎样”}
+仿真器用 \code{turtlesim/msg/Pose} 描述小海龟的运动状态。位姿由位置和朝向两部分组成。平面上只需两个坐标和一个角度就能确定一只小海龟的位姿。这条消息还附带当前的线速度与角速度。
 
 \begin{table}[H]
 \centering
-\caption{画圆程序与定点程序的控制方式}
-\label{tab:04-01-control}
-\begin{tabularx}{\linewidth}{L{.21\linewidth}YY}
+\caption{从一条位姿消息还原小海龟的状态}
+\label{tab:04-01-pose}
+\begin{tabularx}{\linewidth}{L{.28\linewidth}L{.19\linewidth}Y}
 \toprule
-比较项目 & 画圆（开环控制） & 定点（闭环控制）\\
+字段 & 示例值 & 读数的含义\\
 \midrule
-回调由谁触发 & 定时器到时 & 收到新的位姿消息\\
-速度怎样确定 & 每次给出相同的线速度和角速度 & 根据方向偏差和距离重新计算\\
-怎样结束运动 & 人工停止程序，等待仿真器停车 & 距离不超过 $0.1$ 时发布零速度\\
+\code{x}、\code{y} & $5.544$、$5.544$ & 位于窗口中央，向右为 $x$ 正方向，向上为 $y$ 正方向\\
+\code{theta} & $0$ & 朝向 $x$ 轴正方向，逆时针转动时角度增大，单位为弧度\\
+\code{linear_velocity} & $0$ & 当前没有向前或向后移动\\
+\code{angular_velocity} & $0$ & 当前没有转动\\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-\clearpage
-\subsection{实验排查与练习}
+小海龟停着时，仿真器仍在更新和发布状态。一次测量中，订阅者平均每秒收到 $62.501$ 条位姿消息，相邻消息的平均接收间隔约为 $16\,\mathrm{ms}$。如果连续两条消息的坐标相同，能断定发布者把旧数据又发了一遍吗？静止时两次观测完全可以得到相同的坐标。这个消息类型没有采样时间戳，单看坐标无法区分这两种情况。
 
-\paragraph{（1）从哪一行开始查}
-回想本次实验，B 中有两种提示容易混淆。看到 \code{Exit 124}，先看它后面跟的是哪条命令。看到 \code{The passed service type is invalid}，先看刚才输入的服务类型是否正确。这两种情况都不需要重新编译。
+\paragraph{（2）指令回答“接下来怎样走”}
+速度指令采用 \code{geometry_msgs/msg/Twist}。它把线速度和角速度分别放在 \code{linear} 和 \code{angular} 两个三维向量中。小海龟在平面上运动，只需关注沿自身前方的速度 \code{linear.x} 和绕竖直轴转动的角速度 \code{angular.z}。
 
-\begin{troubleshoottable}{两个终端中常见的问题}{tab:04-01-troubleshoot}
-测频后出现 \code{Exit 124} & 后台命令到了设定的结束时间 & \code{ros2 topic info /turtle1/pose} & 两项任务结束后确认订阅者数回到 0\\
-复位时提示服务类型无效 & 类型与请求之间漏了空格 & \code{ros2 service type /reset} & 确认类型为 \code{std_srvs/srv/Empty}，空一格再写请求\\
-B 看不到位姿话题 & A 已退出或通信域不同 & \code{ros2 topic list} & 确认仿真窗口还在，核对两端的域编号\\
-B 找不到 \code{rclpy} & 当前终端没有加载 Jazzy 或 Python 环境不匹配 & \code{which python3} & 退出其他虚拟环境，重新加载 Jazzy\\
-找不到示例包 & 构建失败或 B 未加载工作空间 & \code{ros2 pkg prefix demo_cpp_topic} & 检查构建结果，在 B 加载本节工作空间\\
-小海龟还在画圆 & 画圆程序仍在发布 & \code{ros2 topic info /turtle1/cmd_vel -v} & 停止画圆程序，复位后再启动控制程序\\
-\end{troubleshoottable}
+这里很容易把两个 $x$ 混在一起。位姿中的 \code{x} 是小海龟在窗口中的横坐标，速度中的 \code{linear.x} 是沿小海龟自身前方的速度。把小海龟转到正上方，再让它向前走，增加的将是纵坐标 $y$。若朝向角为 $\theta$，在很短的时间 $\Delta t$ 内以速度 $v$ 直行，两个方向上的位移分别为
+\[
+  \Delta x=v\cos\theta\,\Delta t,\qquad
+  \Delta y=v\sin\theta\,\Delta t .
+\]
+这也解释了为什么一条速度指令不能单独决定终点。还要知道起点、朝向和这条指令持续了多久。
 
-\FloatBarrier
-\paragraph{（2）根据读数判断是否到达}
-两名同学都看到小海龟停了下来，线速度和角速度也都是零。一人读到的位置为 $(1.08,1.08)$，另一人读到的位置为 $(0.94,1.06)$。目标仍是 $(1,1)$，允许的距离误差仍为 $0.1$。哪一只小海龟满足到达条件？
+\subsection{同样发布速度，为什么运动结果不同}
 
-先分别算出横、纵坐标的偏差，再计算到目标的直线距离。第一组两个方向的偏差都只有 $0.08$，合起来的距离却约为 $0.113$。第二组的距离约为 $0.085$。只有第二组满足到达条件。
+\paragraph{（1）定时器触发的开环控制}
+画圆只需保持前进速度与转弯速度的比值不变。程序在 \code{circle.cpp} 中创建一个发布者，再注册一个定时器。定时器每隔 $100\,\mathrm{ms}$ 调用一次花括号中的代码。这段由事件触发的代码称为回调函数。
 
-\paragraph{（3）想一想}
-画圆程序和定点程序都能向同一话题发布速度。若把定点程序的位姿订阅去掉，原程序中负责发布速度的回调函数还会被触发吗？再想一步，若发布者和订阅者都在运行，话题名称和消息类型也相同，订阅者就一定能收到消息吗？
+\begin{BookPanel}{C++\quad 定时发布相同的速度指令}{circle.cpp}
+\begin{lstlisting}[style=bookSource,language=C++]
+auto pub = node->create_publisher<Twist>("/turtle1/cmd_vel", 10);
+auto timer = node->create_wall_timer(100ms, [pub]() {
+  Twist cmd;
+  cmd.linear.x = 1.0;
+  cmd.angular.z = 0.5;
+  pub->publish(cmd);
+});
+\end{lstlisting}
+\end{BookPanel}
+
+第一行中的 \code{Twist} 指定消息类型，末尾的 10 指定历史队列深度。即使把 10 改成 20，定时器仍然每秒触发约 10 次。发送周期由第二行的 \code{100ms} 决定。回调每次都给出相同的两个速度，没有读入任何位姿，这种控制方式称为\textbf{开环控制}。
+
+\begin{example}[小海龟一秒能画完一个圆吗]
+给定线速度 $v=1.0$ 和角速度 $\omega=0.5\,\mathrm{rad/s}$，估算圆的半径和绕行一周所需的时间。
+\end{example}
+\begin{solution}
+一秒内小海龟的朝向只改变 $0.5$ 弧度。绕行一周要转过 $2\pi$ 弧度，因此 $T=2\pi/|\omega|\approx12.57\,\mathrm{s}$。由 $v=r|\omega|$ 得半径 $r=2$。程序没有记录起点，也没有计算累计转角，因而绕满一圈后仍会继续画圆。
+\end{solution}
+
+\paragraph{（2）位姿消息触发的闭环控制}
+要走到 $(1,1)$ 附近，每次决定速度之前都需要知道当前位置。定点程序保留原来的速度发布者，把触发计算的事件换成“收到一条位姿消息”。
+
+\begin{BookPanel}{C++\quad 收到位姿后计算并发布下一条指令}{go\_to.cpp}
+\begin{lstlisting}[style=bookSource,language=C++]
+auto sub = node->create_subscription<Pose>(
+  "/turtle1/pose", 10, [pub](const Pose &p) {
+    pub->publish(command(p));
+  });
+\end{lstlisting}
+\end{BookPanel}
+
+这里的 \code{p} 就是刚收到的位姿。函数 \code{command(p)} 根据它算出一条速度消息，由 \code{pub} 发布。仿真器执行指令后，新的位姿又会影响下一次计算。这样，运动结果经由反馈参与了控制，构成图~\ref{fig:04-01-flow} 所示的\textbf{闭环控制}。
+
+\paragraph{（3）怎样由位姿算出速度}
+先从当前位置 $(x,y)$ 向目标 $(1,1)$ 画一条线段。线段的长度是剩余距离 $d$，线段的方向与当前朝向之差是转向误差 $e$。程序先判断是否到达，再判断是否需要转向。
+\[
+  d=\sqrt{(1-x)^2+(1-y)^2},\qquad
+  e=\operatorname{atan2}(1-y,1-x)-\theta .
+\]
+角度相差一整圈时朝向相同。程序将 $e$ 换算到 $[-\pi,\pi]$ 内。例如，从 $179^\circ$ 转到 $-179^\circ$ 只需逆时针转 $2^\circ$。直接相减得到的 $-358^\circ$ 会让小海龟绕远路。
+
+\begin{table}[H]
+\centering
+\caption{定点程序依据位姿作出的三种判断}
+\label{tab:04-01-action}
+\begin{tabularx}{\linewidth}{L{.37\linewidth}L{.23\linewidth}Y}
+\toprule
+判断条件 & 发布的指令 & 运动现象\\
+\midrule
+$d\leq 0.1$ & 两项速度都为零 & 停在目标允许范围内\\
+$d>0.1$，$|e|>0.2$ & $v=0$，$\omega=e$ & 原地调整朝向\\
+$d>0.1$，$|e|\leq 0.2$ & $v=\min(3,d)$，$\omega=0$ & 向前走，接近目标时减速\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+表中的距离和角度阈值由本例设定，角度单位为弧度。两项比例系数的数值都取 1，线速度上限取 3。假设方向已经对准，距离从 5 减到 2，再减到 0.5，线速度就从 3 降到 2，再降到 0.5。进入允许范围后，回调依旧执行，只是每次都发布零速度。因而小海龟停住与控制节点退出是两件不同的事。
+
+\subsection{仿真实验：从画圆到定点停车}
+
+\paragraph{（1）准备环境}
+本节使用 Ubuntu 24.04、ROS~2 Jazzy 桌面版和 \code{turtlesim}。在配套代码项目根目录 \code{book1-ros2-dev/examples/ros2_ws} 打开两个 Bash 终端。实验用的功能包是 \code{src/topic_lab}，其中 \code{src/circle.cpp} 和 \code{src/go_to.cpp} 分别实现前面讲过的两个节点。
+
+\begin{BookPanel}{终端 A、B\quad 两个终端各执行一次}{Bash}
+\begin{lstlisting}[style=bookCommand]
+source /opt/ros/jazzy/setup.bash
+export ROS_DOMAIN_ID=51 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+unset ROS_STATIC_PEERS
+\end{lstlisting}
+\end{BookPanel}
+
+两个终端使用相同的通信域，自动发现范围限制在本机。启动仿真器后，让 A 保持运行。
+
+\begin{BookPanel}{终端 A\quad 启动小海龟仿真器}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 run turtlesim turtlesim_node
+\end{lstlisting}
+\end{BookPanel}
+
+看到小海龟后，转到 B 构建本节功能包。
+
+\begin{BookPanel}{终端 B\quad 构建并加载本节功能包}{Bash}
+\begin{lstlisting}[style=bookCommand]
+colcon build --packages-select topic_lab \
+  --cmake-args -DPython3_EXECUTABLE=/usr/bin/python3
+source install/local_setup.bash
+\end{lstlisting}
+\end{BookPanel}
+
+第一条命令指定系统 Python，避免构建工具误用其他虚拟环境。看到 \code{1 package finished} 后再加载工作空间。若换了终端，需重新加载环境，源码未变时无须重新编译。
+
+\paragraph{（2）验证消息方向}
+现在只有仿真器在运行。根据图~\ref{fig:04-01-flow}，试着遮住右侧的控制节点，预测两个话题各剩几个发布者和订阅者，再执行下面的命令。
+
+\begin{BookPanel}{终端 B\quad 核对端点数量并读取初始位姿}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic info /turtle1/pose
+ros2 topic info /turtle1/cmd_vel
+ros2 topic echo /turtle1/pose --once
+\end{lstlisting}
+\end{BookPanel}
+
+在没有其他节点接入时，位姿话题的发布者和订阅者数量依次为 1 和 0，速度话题则为 0 和 1。第三行临时增加一个位姿订阅者，收到一条消息后便退出。将这条消息与表~\ref{tab:04-01-pose} 对照，记下起点和朝向。
+
+\paragraph{（3）比较两种控制方式}
+先在 B 执行 \code{ros2 run topic_lab circle}。从小海龟开始移动时计时，观察它绕一圈用了多久。等它越过起点，再在 B 按 \code{Ctrl+C}，等小海龟停稳。画圆程序运行时没有打印坐标，可直接观察白色轨迹。
+
+\begin{BookPanel}{终端 B\quad 复位后启动定点控制}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 service call /reset std_srvs/srv/Empty '{}'
+ros2 run topic_lab go_to
+\end{lstlisting}
+\end{BookPanel}
+
+第一行让小海龟回到窗口中央。注意 \code{Empty} 与后面的请求之间要留空格，等复位成功再执行第二行。观察小海龟转向、前进和减速的过程。轨迹可能与图~\ref{fig:04-01-runs} 中的弯曲方向不同，判断到达与否应依据终点读数。
+
+\paragraph{（4）检验停车位置}
+等小海龟自行停稳，在 B 按 \code{Ctrl+C} 退出控制节点，随后再读取一条位姿。此时仿真器仍在运行，可以继续提供位姿。
+
+\begin{BookPanel}{终端 B\quad 读取停止后的位姿}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic echo /turtle1/pose --once
+\end{lstlisting}
+\end{BookPanel}
+
+下面是一次运行的结果。
+
+\begin{BookPanel}{输出\quad 停止后的位姿}{终端}
+\begin{lstlisting}[style=bookOutput]
+x: 1.0985544919967651
+y: 0.9940969347953796
+theta: -2.9970269203186035
+linear_velocity: 0.0
+angular_velocity: 0.0
+\end{lstlisting}
+\end{BookPanel}
+
+两项速度为零，只能说明小海龟已经停下。还要用前两行坐标计算它到目标的距离：
+\[
+ d=\sqrt{(1-1.09855)^2+(1-0.99410)^2}\approx 0.09873<0.1 .
+\]
+图~\ref{fig:04-01-runs} 右图中，另一次实验停在 $(0.99314,1.08908)$ 附近，按完整读数算得 $d\approx0.08935$。两次的横、纵坐标都不同，却都满足停车条件。请用自己的数据验算，完成后在 A 按 \code{Ctrl+C} 关闭仿真器。
+
+\paragraph{思考}
+若小海龟停在 $(1.08,1.08)$，两个方向的偏差都小于 $0.1$，能否判定已经到达？如果控制节点和记录节点同时订阅位姿，只有记录节点收到了消息，除了话题名和消息类型，还应检查什么？
 \endgroup
