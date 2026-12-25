@@ -45,6 +45,10 @@
 | SPDP (Simple Participant Discovery Protocol) | 简单参与者发现协议 | 负责发现网络中的 DDS 参与者 |
 | SEDP (Simple Endpoint Discovery Protocol) | 简单端点发现协议 | 负责交换话题、类型与 QoS 等端点信息 |
 | Fast DDS / CycloneDDS | 两种常见 DDS 实现 | 对应 RMW 分别为 `rmw_fastrtps_cpp`、`rmw_cyclonedds_cpp` |
+| Computational Graph | 计算图 | 节点及其通过话题、服务、动作建立的运行时通信关系；冠词用“一张” |
+| Bridge Node | 桥接节点 | 连接设备原生通信协议与 ROS 2 计算图的节点，可能改写名称、类型、单位或通信域 |
+| Endpoint | 端点 | 节点上的具体发布者、订阅者、服务端或动作端实例 |
+| Interface Contract | 接口契约 | 在设备接口清单上补充用途、方向、单位、安全条件与版本后的约定；清单本身不构成控制授权 |
 | Behavior Tree (BT) | 行为树 | — |
 | Residual RL | 残差强化学习 | 第二册规则基线叠加学习残差 |
 | Safety Filter | 安全护栏 | 第三册策略级安全过滤 |
