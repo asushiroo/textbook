@@ -1,12 +1,6 @@
 \section{joint\_state\_publisher 与 robot\_state\_publisher 联动}\label{sec:05-04}
 
-\renewcommand{\lstlistingname}{代码}
-
 在实验台上调 Joule~0 时，常见的一幕是：URDF 已经加载，RViz2 里也能看到整台挖掘机，但你拖动 \code{joint_state_publisher_gui} 的滑块，动臂、斗杆和铲斗却没有反应。模型本身没坏，缺的是把关节位置送进 TF 树的链路。这一节我们就把 \code{joint_state_publisher} 和 \code{robot_state_publisher} 接起来，看看关节状态怎样变成模型姿态。
-
-\begin{boundarybox}[接口名称待真机核验]
-本节用到的 \code{/joint_states}、\code{/robot_description} 是 ROS~2 的通用接口；\code{base_link}、\code{boom_link} 以及 \code{turret_joint} 等示例关节名，暂按 \code{context/ros2_interfaces.md} 中的草稿约定书写。接真机前请用 \code{ros2 topic list -t}、\code{ros2 param list} 和实际模型文件再核对一次。
-\end{boundarybox}
 
 \subsection{两个节点各管一头}
 
@@ -14,7 +8,7 @@
 
 \code{robot_state_publisher} 接收两部分信息：\code{robot_description} 参数中的 URDF，以及 \code{/joint_states} 上的关节状态。它按 URDF 的父子关系计算机器人各 link 的姿态，固定关节作为静态变换发布到 \code{/tf_static}，可动关节作为动态变换发布到 \code{/tf}。真实设备运行时，这条链路保持不变，只是 \code{/joint_states} 的发布者由关节状态发布器换成设备驱动。两个发布者同时存在时，消息会在调试值和真实值之间交替，模型姿态也就失去可信度。
 
-\begin{definition}[机器人状态发布器]
+\begin{definition}{机器人状态发布器}{05-04-rsp}
 机器人状态发布器（\code{robot_state_publisher}）根据 \code{robot_description} 中的 URDF 和 \code{/joint_states} 中的关节位置，计算并发布各连杆的 TF 变换。它不产生关节状态，也不控制机器人。
 \end{definition}
 
@@ -25,7 +19,7 @@
   \small
   \caption{关节状态、机器人状态发布器与 RViz2 的职责}
   \label{tab:05-04-jsp-rsp}
-  \begin{tabularx}{\linewidth}{L{3.0cm}Y Y L{2.7cm}}
+  \begin{tabularx}{\linewidth}{L{0.17\linewidth}Y Y L{0.16\linewidth}}
     \toprule
     组件 & 输入 & 输出 & 用途 \\
     \midrule
@@ -57,7 +51,7 @@
     \draw[flow] (tf) -- (rviz);
     \draw[tfstatic] (driver) -- (js);
   \end{tikzpicture}
-  \caption{关节状态、TF 树和 RViz2 的主要数据流。URDF/Xacro 通过 \code{robot_description} 参数交给机器人状态发布器；虚线表示真机驱动替代关节状态发布器。}
+  \caption{关节状态、TF 树和 RViz2 的主要数据流。URDF/Xacro 通过 \code{robot_description} 参数交给机器人状态发布器；虚线表示真机驱动替代关节状态发布器}
   \label{fig:05-04-jsp-rsp-flow}
 \end{figure}
 
@@ -65,15 +59,22 @@
 
 \code{/joint_states} 的消息类型为 \code{sensor_msgs/msg/JointState}。消息中的 \code{name} 给出关节名称，\code{position} 给出对应关节的位置；\code{velocity} 和 \code{effort} 分别是速度和力矩，在显示任务中未必使用，但有些驱动仍会填写。机器人状态发布器根据名称把消息项与 URDF 中的关节对应起来。名称不一致时，即使数组长度相同，相应连杆的变换也不会更新。因此，5.3 节确定的关节名称、关节类型和零位约定，要在状态发布环节保持原样。
 
-\lab 先不急着拖动滑块。另开一个终端，把当前的关节状态打印出来：
+先不急着拖动滑块。另开一个终端，读一次当前的关节状态：
 
-\begin{lstlisting}[style=terminal]
-$ ros2 topic echo /joint_states --once
+\begin{BookPanel}{终端 A\quad 读取一次关节状态}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic echo /joint_states --once
+\end{lstlisting}
+\end{BookPanel}
+
+\begin{BookPanel}{运行结果\quad 关节名称与位置}{JointState}
+\begin{lstlisting}[style=bookOutput]
 name: [turret_joint, boom_joint, arm_joint, bucket_joint]
 position: [0.0, 0.18, -0.32, 0.06]
 \end{lstlisting}
+\end{BookPanel}
 
-\checkresult 输出的 \code{name} 应当与 5.3 节模型中的可动关节一一对应；\code{position} 的个数与名称个数相同。拖动 GUI 中的某个关节后，再执行一次同样的命令，对应数值应当变化。上面的数值是示意结果，实际值以你的模型和滑块位置为准。
+输出中的 \code{name} 应当与 5.3 节模型中的可动关节一一对应，\code{position} 的个数与名称个数相同。拖动 GUI 中的某个关节后，再执行一次同样的命令，对应数值会随关节位置变化。这里摘录的是 \code{name} 和 \code{position} 两个字段，完整消息还会带有时间戳、速度和力矩等信息。
 
 旋转关节的 \code{position} 以弧度表示，移动关节以米表示。固定关节不需要关节状态，机器人状态发布器会把它们作为静态变换发布；可动关节的变换随关节状态更新。机器人状态发布器的 \code{publish_frequency} 参数默认将动态 TF 的发布频率限制在 20\,Hz，关节状态发布器的默认发布频率约为 10\,Hz。模型预览通常用不到更高的频率；如果要测试高频同步，需要同时关注这两个频率，不能只看话题是否在发布。
 
@@ -93,7 +94,8 @@ URDF 中的关节名为 \code{boom_joint}，而某个状态源发布的分量名
 
 一个只用于模型预览的 launch 文件需要完成三件事：把 Xacro 展开成 \code{robot_description}，启动机器人状态发布器，并把关节状态 GUI 和 RViz2 一起拉起来。这段代码给出最小骨架，模型路径需要替换为 5.3 节生成的文件。
 
-\begin{lstlisting}[style=bookcode, caption={用于模型预览的最小 launch 文件}, label={lst:05-04-preview-launch}]
+\begin{BookPanel}{Python\quad 模型预览的最小 launch 文件}{preview.launch.py}
+\begin{lstlisting}[style=bookSource]
 from launch import LaunchDescription
 from launch.substitutions import Command
 from launch_ros.actions import Node
@@ -121,17 +123,20 @@ def generate_launch_description():
         ),
     ])
 \end{lstlisting}
+\end{BookPanel}
 
-这段 launch 文件可以分三块来读：开头四行导入 \code{launch} 与 \code{launch_ros} 的接口；\code{generate_launch_description()} 把 Xacro 展开成一个字符串参数；最后的 \code{LaunchDescription} 按顺序启动三个节点。机器人状态发布器先启动，关节状态 GUI 随后订阅它发布的 \code{/robot_description}。\code{Command} 负责调用 \code{xacro}，\code{ParameterValue} 把展开结果包成字符串；实际项目通常把模型路径放进 launch 参数，或用 \code{FindPackageShare} 拼接，避免写死绝对路径。
+这段 launch 文件可以分三块来读：开头四行导入 \code{launch} 与 \code{launch_ros} 的接口；\code{generate_launch_description()} 把 Xacro 展开成一个字符串参数；最后的 \code{LaunchDescription} 按顺序启动三个节点。机器人状态发布器把模型发布到 \code{/robot_description}，关节状态 GUI 订阅这个话题。\code{Command} 负责调用 \code{xacro}，\code{ParameterValue} 把展开结果包成字符串；实际项目通常把模型路径放进 launch 参数，或用 \code{FindPackageShare} 拼接，避免写死绝对路径。
 
-\lab 启动后，先在终端确认节点和话题是否出现：
+启动后，先在终端确认节点、话题和 TF 树是否出现：
 
-\begin{lstlisting}[style=terminal]
-$ ros2 node list
-$ ros2 topic echo /joint_states --once
-$ ros2 run tf2_tools view_frames
-$ ros2 run tf2_ros tf2_echo base_link boom_link
+\begin{BookPanel}{终端 B\quad 确认模型预览链路}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 node list
+ros2 topic echo /joint_states --once
+ros2 run tf2_tools view_frames
+ros2 run tf2_ros tf2_echo base_link boom_link
 \end{lstlisting}
+\end{BookPanel}
 
 只看 \code{ros2 node list} 只能说明进程存在，不能说明消息已经接通；\code{ros2 node info /robot_state_publisher} 可以列出它的订阅与发布，\code{ros2 topic info /joint_states -v} 可以查看 QoS 和发布端与订阅端的数量。确认节点出现后，再用 \code{ros2 topic echo} 看关节状态，用 \code{view_frames} 看 TF 树，用 \code{tf2_echo} 看一条具体变换。
 
@@ -158,7 +163,7 @@ $ ros2 run tf2_ros tf2_echo base_link boom_link
   \small
   \caption{模型预览与真机运行的差异}
   \label{tab:05-04-preview-vs-real}
-  \begin{tabularx}{\linewidth}{L{3.0cm}Y Y}
+  \begin{tabularx}{\linewidth}{L{0.20\linewidth}Y Y}
     \toprule
     项目 & 模型预览 & 真机运行 \\
     \midrule

@@ -1,12 +1,6 @@
 \section{RViz2 配置、真机状态实时同步与异常姿态排查}\label{sec:05-05}
 
-\renewcommand{\lstlistingname}{代码}
-
 模型预览时，最让人困惑的场景之一是：RViz2 里模型能随滑块运动，接上真机后却变成“模型在动、设备不动”，或者某个关节突然反了方向。这些现象很少只由某一个配置项引起；要先把 Fixed Frame、模型来源、关节状态和时间戳分开看，才能找到真正的位置。这一节我们从 RViz2 的显示配置出发，接着检查真机状态是否同步，最后整理常见异常姿态的排查路径。
-
-\begin{boundarybox}[真机名称与接口待核验]
-本节继续使用 \code{base_link}、\code{boom_link} 等示例名称，并引用 \code{/joint_states}、\code{/robot_description}、\code{/tf} 等接口。它们暂按 \code{context/ros2_interfaces.md} 的草稿约定书写；真机接入时请以实际模型、\code{ros2 topic list -t} 和驱动输出为准。
-\end{boundarybox}
 
 \subsection{RViz2 的基本配置}
 
@@ -19,7 +13,7 @@ RViz2 用 Fixed Frame 指定画面的参考系。对于固定在台面上的 Jou
   \small
   \caption{RViz2 机器人模型显示的关键设置}
   \label{tab:05-05-rviz-settings}
-  \begin{tabularx}{\linewidth}{L{3.0cm}Y Y}
+  \begin{tabularx}{\linewidth}{L{0.18\linewidth}Y Y}
     \toprule
     设置项 & 建议 & 检查要点 \\
     \midrule
@@ -41,19 +35,27 @@ TF 显示中的 Show Names 与 Show Axes 对现场排查很实用。打开后，
 
 RViz2 里的模型由关节状态和 URDF 计算得到，不是相机拍到的画面。判断“同步”时，需要同时看数据来源、数值约定和时间关系。
 
-\begin{definition}[真机状态实时同步]
+\begin{definition}{真机状态实时同步}{05-05-sync}
 真机状态实时同步是指：机器人状态发布器所订阅的关节状态来自真实设备，关节名称、单位、方向和零点与当前 URDF 一致，时间戳与显示端使用同一时间基准，并且机器人模型中的每个可动关节都能获得更新。它不要求画面与真机完全同时到达，但要求可用、连续、可解释，不出现明显的错位和虚假姿态。
 \end{definition}
 
-\lab 真机接入时，先在终端看一眼 \code{/joint_states} 的发布端：
+真机接入时，先在终端看一眼 \code{/joint_states} 的发布端：
 
-\begin{lstlisting}[style=terminal]
-$ ros2 topic info /joint_states -v
+\begin{BookPanel}{终端 A\quad 查看关节状态的发布端}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic info /joint_states -v
+\end{lstlisting}
+\end{BookPanel}
+
+\begin{BookPanel}{运行结果\quad 发布端与订阅端计数}{JointState}
+\begin{lstlisting}[style=bookOutput]
+Type: sensor_msgs/msg/JointState
 Publisher count: 2
 Subscription count: 1
 \end{lstlisting}
+\end{BookPanel}
 
-\checkresult 如果发布端数量大于一，先回到 \code{ros2 node list}，看看是不是 \code{joint_state_publisher_gui} 还开着。设备驱动运行时，它应当是 \code{/joint_states} 的唯一发布者；调试节点没有停掉，模型就会在滑块值和设备反馈之间来回切换。上面的计数是示意结果，请以你终端中的实际输出为准。
+如果发布端数量大于一，先回到 \code{ros2 node list}，看看是不是 \code{joint_state_publisher_gui} 还开着。设备驱动运行时，它应当是 \code{/joint_states} 的唯一发布者；调试节点没有停掉，模型就会在滑块值和设备反馈之间来回切换。
 
 关节名称、单位和方向是状态与模型对齐的基础。名称应与 URDF 中的可动关节逐项对应，大小写也不能忽略；旋转关节位置以弧度、移动关节以米为单位；驱动给出的零位和方向要与模型一致。若设备手册给出角度、编码器计数或按安装方向定义的角度，应在驱动发布 \code{/joint_states} 之前完成换算，而不是留给 RViz2 或 tf2 去解释。
 
@@ -66,7 +68,7 @@ Subscription count: 1
   \small
   \caption{真机状态同步的检查对象}
   \label{tab:05-05-real-sync}
-  \begin{tabularx}{\linewidth}{L{2.7cm}Y Y}
+  \begin{tabularx}{\linewidth}{L{0.18\linewidth}Y Y}
     \toprule
     检查对象 & 正确做法 & 不满足时的表现 \\
     \midrule
@@ -88,7 +90,7 @@ RViz2 是可视化工具，不是安全监护或急停装置。它显示的姿�
 
 5.4 节的链路中，关节状态、TF 和 RViz2 显示都可能出错，控制器本身甚至未必是问题来源。排查时先把“异常姿态”限定为观察到的现象，再按状态、TF、模型和显示配置倒推，通常比反复切换显示项更有效。
 
-\begin{definition}[异常姿态]
+\begin{definition}{异常姿态}{05-05-abnormal-posture}
 异常姿态是指 RViz2 中机器人模型的关节位置、连杆连接或整体位置与真机当前状态不符，表现为模型不动、部分缺失、方向反转、角度偏移、抖动或跳跃等现象。排查时应把它视为一个数据链路问题，而不是只检查某一个模型文件。
 \end{definition}
 
@@ -108,7 +110,8 @@ TF 查询还有时间窗口。RViz2 的当前画面通常跟随最新 TF，但�
 模型预览时拖动 GUI，各关节都能正常运动。接上真机后，RViz2 里的模型仍能随滑块变化，设备却不动；\code{ros2 topic info /joint_states -v} 显示有两个发布者。停止 GUI 后模型不再更新，\code{ros2 topic echo /joint_states --once} 也收不到消息，进一步确认设备驱动当时没有发布状态。让设备进入允许状态并启动驱动后，模型恢复更新，但 \code{boom} 关节与设备反向；检查驱动输出，发现该关节按安装方向取反，而 URDF 的关节轴按另一方向定义。统一符号后，模型与设备才一致。
 \end{example}
 
-\begin{lstlisting}[style=terminal, caption={排查真机显示时的常用命令}, label={lst:05-05-troubleshoot}]
+\begin{BookPanel}{终端 B\quad 排查真机显示时的常用命令}{Bash}
+\begin{lstlisting}[style=bookCommand]
 ros2 node list
 ros2 node info /robot_state_publisher
 ros2 topic info /joint_states -v
@@ -117,6 +120,7 @@ ros2 topic hz /joint_states
 ros2 run tf2_tools view_frames
 ros2 run tf2_ros tf2_echo base_link boom_link
 \end{lstlisting}
+\end{BookPanel}
 
 \subsection{从单关节到全链路：一次同步验收}
 
@@ -127,7 +131,7 @@ ros2 run tf2_ros tf2_echo base_link boom_link
   \small
   \caption{真机同步验收的主要阶段}
   \label{tab:05-05-acceptance}
-  \begin{tabularx}{\linewidth}{L{2.6cm}Y Y}
+  \begin{tabularx}{\linewidth}{L{0.18\linewidth}Y Y}
     \toprule
     阶段 & 操作 & 通过标准 \\
     \midrule
@@ -154,7 +158,7 @@ ros2 run tf2_ros tf2_echo base_link boom_link
   \small
   \caption{一次同步排查应记录的信息}
   \label{tab:05-05-sync-record}
-  \begin{tabularx}{\linewidth}{L{3.0cm}Y}
+  \begin{tabularx}{\linewidth}{L{0.22\linewidth}Y}
     \toprule
     项目 & 记录内容 \\
     \midrule
