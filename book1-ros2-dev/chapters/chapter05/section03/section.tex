@@ -1,0 +1,305 @@
+\begingroup
+\sloppy
+% 5.3 URDF 与 Xacro 参数化建模规范
+
+\section{URDF 与 Xacro 参数化建模规范}
+\label{sec:05-03}
+
+5.1 节约定了坐标系与关节角，5.2 节让 TF 树运行了起来，但树里还只有 \texttt{world}$\to$\texttt{base\_link}$\to$\texttt{turret\_link} 两条边。要让 ROS 2 知道 \texttt{boom\_link}、\texttt{arm\_link}、\texttt{bucket\_link} 这些坐标系从哪里来、怎样随关节转动、长什么样子，需要一份机器描述文件。ROS 2 用 \textbf{URDF}（Unified Robot Description Format）描述连杆、关节、几何与惯性；用 \textbf{Xacro} 为重复而冗长的 URDF 增加参数、宏与条件展开。本节写出 Joule 0 主运动链的参数化模型，把它展开成 URDF 并检查；下一节再交给 \texttt{robot\_state\_publisher} 发布 TF。
+
+\subsection{URDF 的组成：link、joint 与树}
+
+URDF 是一份 XML 文档，根元素是 \texttt{<robot name="joule0">}。它由两类基本元素构成：\textbf{link}（连杆，也是一棵坐标系树的结点）和 \textbf{joint}（关节，连接父子两个 link 并携带一个变换）。先看一个只有一条边的骨架。
+
+
+\begin{BookPanel}{Xacro\quad 最小连杆—关节骨架（节选）}{minimal.urdf.xacro}
+\begin{lstlisting}[style=bookSource,language=Xacro]
+<robot name="joule0">
+  <link name="base_link"/>
+  <link name="turret_link"/>
+
+  <joint name="turret" type="revolute">
+    <parent link="base_link"/>
+    <child link="turret_link"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-3.14159" upper="3.14159"
+           effort="800.0" velocity="1.0"/>
+  </joint>
+</robot>
+\end{lstlisting}
+\end{BookPanel}
+
+这段骨架中，\texttt{<parent>} 与 \texttt{<child>} 指向两个 link；\texttt{<origin>} 写的是关节角为零时子坐标系相对父坐标系的平移与旋转，记住它对应的是 5.1 节的 ${}^{parent}_{child}\mathbf T$。URDF 中 \texttt{rpy} 的角度单位是弧度，顺序是绕固定 $x,y,z$ 轴的 roll、pitch、yaw，即
+\[
+  \mathbf R(\mathrm{roll},\mathrm{pitch},\mathrm{yaw})
+  =\mathbf R_z(\mathrm{yaw})\,\mathbf R_y(\mathrm{pitch})\,\mathbf R_x(\mathrm{roll}).
+\]
+这就是 5.1 节的旋转矩阵约定；不要把角度制直接写进 \texttt{rpy} 或 \texttt{limit}。\texttt{<axis>} 给出关节转轴在\textbf{关节坐标系}中的方向，$\mathbf z$ 轴上的转台用 $(0,0,1)$，俯仰关节用 $(0,1,0)$。\texttt{<limit>} 的 \texttt{lower}、\texttt{upper} 分别是关节变量的下限与上限；\texttt{effort}、\texttt{velocity} 是关节允许的力矩与速度范围。\texttt{turret} 关节的类型是 \texttt{revolute}，表示它有一个带上下限的转动自由度。
+
+一个完整的 link 通常有三类信息：
+
+\begin{definition}{link 的三类描述}{05-03-link-description}
+\textbf{visual} 给出外观几何（\texttt{box}、\texttt{cylinder}、\texttt{sphere} 或 \texttt{mesh}）、相对 link 坐标系的位姿与材质；\textbf{collision} 给出碰撞检测用的几何，可与 visual 不同（更简化或更保守）；\textbf{inertial} 给出质量 \texttt{mass} 与绕质心的惯性张量 \texttt{inertia}（单位 $\mathrm{kg}$、$\mathrm{kg\,m^2}$）。三者都通过各自的 \texttt{<origin>} 确定在 link 坐标系中的位置：它们是 link 内部几何的偏移，不要与 joint 的 \texttt{<origin>} 混为一谈。
+\end{definition}
+
+joint 也分类型。表~\ref{tab:05-03-urdf-joint-types} 列出了最常用的几种；本节的工作装置主链只用到 \texttt{revolute} 和 \texttt{fixed}。
+
+\begin{table}[htbp]
+  \centering
+  \caption{URDF 的常用关节类型}
+  \label{tab:05-03-urdf-joint-types}
+  \small
+  \begin{tabularx}{\linewidth}{L{0.16\linewidth}L{0.25\linewidth}Y}
+    \toprule
+    类型（\texttt{type}） & 变量与维度 & 典型用途及本节示例 \\
+    \midrule
+    \texttt{revolute} & 转角（1 自由度），有上下限 & 转台绕 $z$ 轴，动臂、斗杆、属具绕 $y$ 轴 \\
+    \texttt{continuous} & 转角（1 自由度），无上下限 & 可无限转动的轮子；转台若无限位也可用，但控制上仍需软限位 \\
+    \texttt{prismatic} & 直线位移（1 自由度），有上下限 & 液压缸活塞的伸出量；本节的简化主链不建液压缸 \\
+    \texttt{fixed} & 无变量 & 属具末端参考点 \texttt{ee\_site}、传感器安装座等固定关系 \\
+    \texttt{floating} / \texttt{planar} & 6 自由度 / 3 自由度 & 浮动基座、平面运动平台等；一般工作装置主链不用 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\paragraph{URDF 只描述一棵树}
+URDF 的 link--joint 关系必须是一棵树：每个非根 link 恰好有一个父 joint，不允许一个 link 同时有两个父，也不允许环路。真实的液压挖掘机是一个含液压缸和四连杆机构的闭链系统，某些连杆之间不是独立的串联关节；它不能原样塞进这棵 URDF 树。本书的建模对象是\textbf{用于坐标变换、状态发布与可视化的主运动链}：\texttt{base\_link}$\to$\texttt{turret\_link}$\to$\texttt{boom\_link}$\to$\texttt{arm\_link}$\to$\texttt{bucket\_link}$\to$\texttt{ee\_site}。液压闭链的精确运动学与动力学，应在第 7.5 节接入的 MuJoCo 仿真模型中处理；不要用本节的树模型去证明属具的精确受力或闭链精度。
+
+\subsection{Xacro：把参数、宏和变体集中到一处}
+
+把上面的骨架扩成完整模型时，会出现大量重复：每个 link 都有 visual、collision、inertial；惯性矩要从尺寸和质量计算；动臂、属具的几何可能因装配或实验台而不同。如果直接手写 URDF，这些数字会散落在几十处，改一个尺寸就要逐个改，且容易漏改。\textbf{Xacro} 是 URDF 的 XML 宏预处理语言：它在\textbf{生成 URDF 之前}展开参数、宏、表达式与包含文件，最后交给 ROS 2 的仍然是普通的 URDF。
+
+\begin{itemize}
+  \item \texttt{<xacro:property name="boom\_length" value="0.70"/>} 声明可复用的值；后续用 \texttt{\$\{boom\_length/2\}} 做算术、用它生成几何尺寸。
+  \item \texttt{<xacro:macro name="box\_link" params="name length ...">} 定义带参数的块；用 \texttt{<xacro:box\_link .../>} 实例化。同一段 inertial 公式只写一次。
+  \item \texttt{<xacro:arg name="boom\_length" default="0.70"/>} 声明命令行的可覆盖参数，用 \texttt{\$(arg boom\_length)} 引用；例如 \texttt{xacro ... boom\_length:=0.75}。
+  \item \texttt{<xacro:include filename="..."/>} 把材料、底盘、工作装置、传感器拆成文件；以及 \texttt{\$\{...\}} 表达式与条件属性，可按配置生成不同变体（本节不展开条件写法）。
+\end{itemize}
+
+\begin{remark}
+\textbf{Xacro 属性不是 ROS 2 参数。} \texttt{xacro:property} 只在生成 URDF 时被替换，展开后的文本里就不再有这个名字；运行中不能像 4.6 节的节点参数那样用 \texttt{ros2 param set} 改它。要改变模型尺寸，应修改 Xacro 文件或传入 \texttt{xacro:arg}，重新生成 URDF，并重新加载机器描述。尺寸、质量、限位也要写清单位（m、rad、kg、kg\,m$^2$）和来源，不要把“演示值”与 CAD 实测值混用。
+\end{remark}
+
+\subsection{Joule 0 主运动链的参数化模型}
+
+下面是本节的完整示例。文件放在 \texttt{joule0\_description/urdf/joule0.urdf.xacro}；其中长度、质量、限位、惯量都是\textbf{用于教学示意的示例值}，不是 Joule 0 的实测参数。实际使用时，应由 CAD/称重/标定结果和平台接口契约替换；关键是保留结构、命名、单位、符号与零位约定。
+
+\begin{table}[htbp]
+  \centering
+  \caption{示例模型的主要参数}
+  \label{tab:05-03-xacro-params}
+  \small
+  \begin{tabularx}{\linewidth}{L{0.25\linewidth}L{0.20\linewidth}Y}
+    \toprule
+    Xacro 名称 & 示例值 & 含义 \\
+    \midrule
+    \texttt{boom\_length} & $0.70\,\mathrm m$ & 动臂铰点 $O_b$ 到斗杆铰点 $O_a$ 的长度（可用 \texttt{xacro:arg} 覆盖） \\
+    \texttt{arm\_length} & $0.55\,\mathrm m$ & 斗杆铰点 $O_a$ 到属具铰点 $O_k$ 的长度 \\
+    \texttt{bucket\_length} & $0.20\,\mathrm m$ & 属具铰点 $O_k$ 到末端参考点 \texttt{ee\_site} 的长度 \\
+    \texttt{boom\_hinge\_x/z} & $0.12/0.22\,\mathrm m$ & 动臂铰点 $O_b$ 相对转台原点的位置 \\
+    \texttt{arm\_zero\_rad} & $\pi/2$ & 5.1 节 $q_{\mathrm{arm}}$ 的 $90^\circ$ 零位偏置 \\
+    \texttt{bucket\_zero\_rad} & $\pi/9$ & 5.1 节 $q_{\mathrm{bucket}}$ 的 $20^\circ$ 零位偏置 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+
+\begin{BookPanel}{Xacro\quad Joule 0 主运动链模型}{joule0.urdf.xacro}
+\begin{lstlisting}[style=bookSource,language=Xacro]
+<?xml version="1.0"?>
+<robot name="joule0" xmlns:xacro="http://www.ros.org/wiki/xacro">
+
+  <!-- 可用 xacro ... boom_length:=0.75 覆盖动臂长度 -->
+  <xacro:arg name="boom_length" default="0.70"/>
+  <xacro:property name="PI" value="3.141592653589793"/>
+  <xacro:property name="boom_length" value="$(arg boom_length)"/>
+  <xacro:property name="arm_length" value="0.55"/>
+  <xacro:property name="bucket_length" value="0.20"/>
+  <xacro:property name="boom_hinge_x" value="0.12"/>
+  <xacro:property name="boom_hinge_z" value="0.22"/>
+  <xacro:property name="arm_zero_rad" value="${PI/2}"/>
+  <xacro:property name="bucket_zero_rad" value="${PI/9}"/>
+
+  <material name="steel">
+    <color rgba="0.55 0.60 0.65 1.0"/>
+  </material>
+  <material name="amber">
+    <color rgba="0.78 0.46 0.18 1.0"/>
+  </material>
+
+  <!-- 沿 +x 的示意连杆；惯性按均质长方体绕质心计算 -->
+  <xacro:macro name="box_link" params="name length width height mass material">
+    <link name="${name}">
+      <visual>
+        <origin xyz="${length/2} 0 0" rpy="0 0 0"/>
+        <geometry><box size="${length} ${width} ${height}"/></geometry>
+        <material name="${material}"/>
+      </visual>
+      <collision>
+        <origin xyz="${length/2} 0 0" rpy="0 0 0"/>
+        <geometry><box size="${length} ${width} ${height}"/></geometry>
+      </collision>
+      <inertial>
+        <origin xyz="${length/2} 0 0" rpy="0 0 0"/>
+        <mass value="${mass}"/>
+        <inertia
+          ixx="${mass*(width*width + height*height)/12}"
+          ixy="0" ixz="0"
+          iyy="${mass*(length*length + height*height)/12}"
+          iyz="0"
+          izz="${mass*(length*length + width*width)/12}"/>
+      </inertial>
+    </link>
+  </xacro:macro>
+
+  <!-- 底盘：原点在回转中心；几何/质量为示意值 -->
+  <link name="base_link">
+    <visual>
+      <origin xyz="0 0 -0.10"/>
+      <geometry><box size="0.50 0.40 0.12"/></geometry>
+      <material name="steel"/>
+    </visual>
+    <collision>
+      <origin xyz="0 0 -0.10"/>
+      <geometry><box size="0.50 0.40 0.12"/></geometry>
+    </collision>
+    <inertial>
+      <origin xyz="0 0 -0.10"/>
+      <mass value="90.0"/>
+      <inertia ixx="1.308" ixy="0" ixz="0"
+               iyy="1.983" iyz="0" izz="3.075"/>
+    </inertial>
+  </link>
+
+  <xacro:box_link name="turret_link" length="0.25" width="0.30"
+                  height="0.18" mass="30.0" material="steel"/>
+  <xacro:box_link name="boom_link" length="${boom_length}" width="0.10"
+                  height="0.14" mass="25.0" material="amber"/>
+  <xacro:box_link name="arm_link" length="${arm_length}" width="0.08"
+                  height="0.10" mass="15.0" material="steel"/>
+  <xacro:box_link name="bucket_link" length="${bucket_length}" width="0.12"
+                  height="0.16" mass="8.0" material="amber"/>
+  <link name="ee_site"/>
+
+  <!-- 关节名与 3.2 节 JointState.name 一致：turret/boom/arm/bucket -->
+  <joint name="turret" type="revolute">
+    <parent link="base_link"/>
+    <child link="turret_link"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="${-PI}" upper="${PI}" effort="800.0" velocity="1.0"/>
+  </joint>
+
+  <joint name="boom" type="revolute">
+    <parent link="turret_link"/>
+    <child link="boom_link"/>
+    <origin xyz="${boom_hinge_x} 0 ${boom_hinge_z}" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-1.20" upper="1.00" effort="500.0" velocity="1.0"/>
+  </joint>
+
+  <!-- rpy 的 pitch 偏置吸收 5.1 节的语义角零位：q_urdf 即语义角 -->
+  <joint name="arm" type="revolute">
+    <parent link="boom_link"/>
+    <child link="arm_link"/>
+    <origin xyz="${boom_length} 0 0" rpy="0 ${-arm_zero_rad} 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="0.00" upper="2.60" effort="300.0" velocity="1.0"/>
+  </joint>
+
+  <joint name="bucket" type="revolute">
+    <parent link="arm_link"/>
+    <child link="bucket_link"/>
+    <origin xyz="${arm_length} 0 0" rpy="0 ${-bucket_zero_rad} 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-0.30" upper="1.80" effort="150.0" velocity="1.0"/>
+  </joint>
+
+  <joint name="bucket_ee" type="fixed">
+    <parent link="bucket_link"/>
+    <child link="ee_site"/>
+    <origin xyz="${bucket_length} 0 0" rpy="0 0 0"/>
+  </joint>
+</robot>
+\end{lstlisting}
+\end{BookPanel}
+
+模型中几个关键决定与 5.1、5.2 节一一呼应。
+
+\begin{itemize}
+  \item \textbf{关节名就是 \texttt{JointState.name}。}3.2 节的状态监测节点发布的名字是 \texttt{turret}、\texttt{boom}、\texttt{arm}、\texttt{bucket}；URDF 中的 joint 名取同一组名字，5.4 节的 \texttt{robot\_state\_publisher} 才能按下标把角度对应到关节。link 名另有 \texttt{\_link} 后缀，不要把 link 名和 joint 名混用；\texttt{ee\_site} 只是一个工具参考坐标系，用 fixed 关节挂在 \texttt{bucket\_link} 下，不需要出现在 \texttt{JointState} 中。
+  \item \textbf{零位偏置只放一处。}按 5.1 节的语义角定义，$q_{\mathrm{arm}}=\operatorname{pitch}(\text{动臂}\to\text{斗杆})+90^\circ$，$q_{\mathrm{bucket}}=\operatorname{pitch}(\text{斗杆}\to\text{挖斗})+20^\circ$。示例用 \texttt{origin} 的负 $y$ 向转角 \texttt{rpy="0 -1.5708 0"}、\texttt{rpy="0 -0.3491 0"}（约 $-90^\circ$、$-20^\circ$）吸收偏置：关节转角为零时，子系相对父系的几何 pitch 分别为 $-90^\circ$、$-20^\circ$，于是 URDF 的关节变量 $q$ 恰好等于语义角 $q^{\mathrm{sem}}$。若你改用几何相对角作关节变量，就不要在这里加偏置，而应在数据适配层做 $q_{\mathrm{sem}}=q_{\mathrm{urdf}}+b$；两处同时加会重复偏置。
+  \item \textbf{根与固定关系。}URDF 的根是 \texttt{base\_link}；\texttt{world}$\to$\texttt{base\_link} 的固定关系由 5.2 节的静态广播给出，不写进 URDF。\texttt{ee\_site} 与 \texttt{bucket\_link} 之间是 fixed 关节，没有关节变量，也不会接收 \texttt{JointState}。如果换了属具，只需修改 \texttt{bucket\_length} 等参数或换成新的属具 Xacro 宏。
+  \item \textbf{质量与惯量只是示意。}\texttt{box\_link} 宏按均质长方体公式 $I_{xx}=m(y^2+z^2)/12$ 等计算绕质心的惯量；真实的 Joule 0 连杆应使用 CAD 质量属性或实测结果。\texttt{visual} 与 \texttt{collision} 目前用同一个长方体，是为了突出“几何—关节—树”的主线；真实模型可以换用 STL/DAE 网格并简化碰撞体，网格路径采用 \texttt{package://joule0\_description/meshes/...} 形式。
+\end{itemize}
+
+\begin{note}
+本节把“零位偏置写进 joint origin”的做法是为了让课堂示例的 URDF 关节变量直接复用 3.2 节的语义角。它依赖 5.1 节选定的 body 坐标方案及 $+y$ 为 pitch 轴的简化假设；真实整机的 STL 体坐标、装配零位和几何姿态仍须按设备文档核对。若接口发布的是几何相对角、若是别的坐标方案，转换位置和符号必须按实际标定重新推导，不能照抄这里的 $90^\circ$、$20^\circ$ 偏置符号。
+\end{note}
+\begin{remark}
+数字孪生工程当前使用的 K5901 产品 CAD 可以作为真实几何的对照。CAD 零位下，主链相邻铰点的相对位置（m）为
+\[
+\begin{aligned}
+\texttt{turret\_link}/\texttt{base\_link}&=(0,0,0.0856),\\
+\texttt{boom\_link}/\texttt{turret\_link}&=(0.0244,0,0.0512),\\
+\texttt{arm\_link}/\texttt{boom\_link}&=(0.3235,0,0.0506),\\
+\texttt{bucket\_link}/\texttt{arm\_link}&=(0.1492,0,0.0037),\\
+\texttt{ee\_site}/\texttt{bucket\_link}&=(0.105,0,-0.015).
+\end{aligned}
+\]
+这些是闭链 CAD 的位姿参考，不是上表的四关节教学主链参数。完整 K5901 模型还包含液压缸、四连杆约束以及动臂/斗杆 body 坐标绕 $y$ 轴的零位偏转；直接把几个长度填进上面的 Xacro，并不能得到与数字孪生一致的模型。若要把模型用于实机对齐，应直接采用闭链 CAD/模型资产，并同时记录模型版本。
+\end{remark}
+
+\subsection{生成、检查与迭代}
+
+Xacro 源文件不能直接交给 \texttt{robot\_state\_publisher}；先生成普通 URDF，再用 URDF 解析器检查结构。下面命令中的路径以功能包已放进工作空间、已 \texttt{colcon build} 并 \texttt{source install/setup.bash} 为前提。
+
+\begin{BookPanel}{终端\quad 展开并检查 Xacro}{Bash}
+\begin{lstlisting}[style=bookCommand]
+# 1) 展开 Xacro，生成普通 URDF
+ros2 run xacro xacro \
+  ~/joule0_ws/src/joule0_description/urdf/joule0.urdf.xacro \
+  > /tmp/joule0.urdf
+
+# 2) 检查 URDF 的 XML、关节树和连杆是否存在
+check_urdf /tmp/joule0.urdf
+
+# 3) 用命令行参数覆盖一个值，重新生成
+ros2 run xacro xacro \
+  ~/joule0_ws/src/joule0_description/urdf/joule0.urdf.xacro \
+  boom_length:=0.75 > /tmp/joule0_long.urdf
+\end{lstlisting}
+\end{BookPanel}
+
+若系统提供独立命令（安装了 \texttt{xacro} 包通常会有），也可以直接写 \texttt{xacro 文件路径}。\texttt{check\_urdf} 的输出应能看到根 link 为 \texttt{base\_link}、末端有 \texttt{ee\_site}，以及 \texttt{turret}、\texttt{boom}、\texttt{arm}、\texttt{bucket} 的链关系；如果它报告找不到某个 parent/child 或 XML 语法错误，先修模型，不要急着启动 RViz2。
+
+在虚拟机的 ROS 2 Lyrical 环境中实际执行时，\texttt{xacro} 展开成功，\texttt{check\_urdf} 返回 \texttt{Successfully Parsed XML}，输出的根链为 \texttt{base\_link}$\to$\texttt{turret\_link}$\to$\texttt{boom\_link}$\to$\texttt{arm\_link}$\to$\texttt{bucket\_link}$\to$\texttt{ee\_site}。为了检查模型，还在同一环境中用 \texttt{robot\_state\_publisher} 和 RViz2 单独加载了一次，结果见图~\ref{fig:05-03-rviz-preview}。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.56\linewidth]{chapters/chapter05/images/ch05_s03_rviz_model.png}
+  \caption{在虚拟机 ROS 2 Lyrical 环境中展开本章 Xacro 后，由 \texttt{robot\_state\_publisher} 发布并在 RViz2 中显示的简化教学主链。图中只保留用于检查关节名、零位偏置和 TF 拓扑的盒形连杆，没有液压缸、四连杆和真实 CAD 网格；真实 K5901 的闭链模型见 5.1 节}
+  \label{fig:05-03-rviz-preview}
+\end{figure}
+
+\begin{note}
+图~\ref{fig:05-03-rviz-preview} 只是为了检查模型而在虚拟机里单独加载的一次验证；正文流程到 5.4 节才启动 \texttt{robot\_state\_publisher}，由它把 URDF 变成 TF 边。5.4 节启动完整链期间，要停止 5.2 节手写的 \texttt{turret\_broadcaster}，否则两个作者都会发布 \texttt{base\_link}$\to$\texttt{turret\_link}，造成重复或冲突。5.2 节的静态 \texttt{world}$\to$\texttt{base\_link} 可以保留，因为 URDF 的根只是 \texttt{base\_link}。
+\end{note}
+
+\paragraph{建模自查清单}
+\begin{enumerate}
+  \item \textbf{名称}：link、joint 名是否唯一且小写规范？\texttt{JointState.name} 用的是 joint 名且与 URDF 一致吗？有没有把 link 名当成 joint 名？
+  \item \textbf{单位与轴}：长度用 m，\texttt{rpy} 与 limit 用 rad，质量用 kg，惯量用 kg\,m$^2$；\texttt{axis} 是单位向量吗（例如 $0\,0\,1$ 或 $0\,1\,0$）？
+  \item \textbf{拓扑}：是否每个非根 link 只有一个父 joint？有没有环？是否只把主运动链放进 URDF，而没有误把闭链液压机构硬塞成一棵树？
+  \item \textbf{零位}：语义角的偏置是在 joint origin、适配层，还是两者都改了？是否与 5.1 节的 body 坐标方案、正方向和标定表一致？
+  \item \textbf{物理属性}：质量、质心、惯量来自可追溯的 CAD 或实测数据吗？惯性张量正定吗？有没有为了“省事”全部写 0？
+  \item \textbf{几何}：visual 和 collision 的 origin 是相对 link 的偏移，不是 joint 的 origin；碰撞体是否比外观网格更简单、保守？
+  \item \textbf{可复现}：Xacro 的 arg 默认值、功能包版本与生成命令是否记录在报告或仓库中？修改参数后是否重新生成并跑过 \texttt{check\_urdf}？
+\end{enumerate}
+
+\paragraph{本节小结}
+URDF 用 link 和 joint 组织一棵带几何与惯性描述的树；joint 的 \texttt{origin} 表示零位时子系相对父系的位姿，\texttt{axis} 给出关节转轴，\texttt{limit} 给出变量范围。Xacro 用属性、宏、可覆盖参数在生成前消除重复，但它不是运行时参数系统。Joule 0 的主链模型把 5.1 节的语义角零位、5.2 节的边与 3.2 节的 \texttt{JointState} 名字对齐，为 5.4 的 \texttt{robot\_state\_publisher} 和 5.5 的 RViz2 做好了描述层的准备。
+
+\endgroup
+
