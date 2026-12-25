@@ -196,7 +196,7 @@
   attach title to upper={\par\smallskip}
 }
 
-\newtcolorbox{boundarybox}[1][附录 C 接口边界与核验提示]{
+\newtcolorbox{boundarybox}[1][真机接口与运行边界说明]{
   enhanced,
   breakable,
   colback=second!5,
@@ -267,24 +267,7 @@
   \end{table}
 }{}
 
-% 2. Practice-section quantitative evaluation rubric table (pinned in place)
-\NewDocumentEnvironment{evalrubrictable}{m m +b}{%
-  \begin{table}[H]
-    \centering
-    \small
-    \caption{#1}
-    \label{#2}
-    \begin{tabularx}{\linewidth}{L{0.21\linewidth}L{0.24\linewidth}L{0.23\linewidth}Y}
-      \toprule
-      评价指标 & 测量方法 & 验收合格阈值 & 实测记录（附证据编号） \\
-      \midrule
-      #3
-      \bottomrule
-    \end{tabularx}
-  \end{table}
-}{}
-
-% 3. Troubleshooting matrix table (4-column standardized fault matrix)
+% 2. Troubleshooting matrix table (4-column standardized fault matrix)
 \NewDocumentEnvironment{troubleshoottable}{m m +b}{%
   \begin{table}[htbp]
     \centering
@@ -301,14 +284,14 @@
   \end{table}
 }{}
 
-% 4. Unified outro.tex helpers (FAQ + Problemset + Answer Hints)
+% 3. Unified outro.tex helpers (FAQ + Problemset + Answer Hints)
 \newcommand{\chapterfaq}{%
   \FloatBarrier
   \section*{常见问题排障}
   \addcontentsline{toc}{section}{常见问题排障}
 }
 
-\newenvironment{chapterproblems}[1][\xchaptertitle 习题与 AI+X 拓展]{%
+\newenvironment{chapterproblems}[1][\xchaptertitle 习题]{%
   \FloatBarrier
   \begin{problemset}[#1]
 }{%

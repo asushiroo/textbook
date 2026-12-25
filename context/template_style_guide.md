@@ -39,14 +39,14 @@ angle = positions[names.index('boom_joint')]
 3. `\begin{introduction}[本章学习目标（<N> 课内学时）]`（推荐 4 条，左右双栏均衡）
 4. 末尾调用 `\AutoLoadSections{XX}`
 
-> **明确禁加项**：**所有章节章首一律不加**“毕业要求支撑 / 课程思政融入 / 跨册职责边界”三行映射表；`boundarybox`（附录 C 接口边界提示）也不要塞在章首页，应放到正文中首次出现假设参数的对应小节。
+> **明确禁加项**：**所有章节章首一律不加**“毕业要求支撑 / 课程思政融入 / 跨册职责边界”三行映射表；`boundarybox`（真机接口与运行边界说明）也不要塞在章首页，应放到正文中首次出现假设参数的对应小节。**此外，教材正文中严禁提及内部开发文档（如“教材目录 V4.0”“附录 C”“附录 E”“仓库 context/”等），统一从读者视角表述为“设备实机接口手册”“实验室现场探测清单”。**
 
 ### 2. 盒式与数学环境使用约定
 | 环境名 | 用途 | 标准写法示例 |
 |---|---|---|
 | `scenariobox` | 章首矿山/工程场景导入 | `\begin{scenariobox}[矿山与工程场景导入：为什么……？]` |
 | `introduction` | 章首双栏学习目标（4 条） | `\begin{introduction}[本章学习目标（4 课内学时）]` |
-| `boundarybox` | 附录 C 私有参数与真机核验边界 | `\begin{boundarybox}[附录 C 接口边界说明：...]` |
+| `boundarybox` | 真机接口与运行边界说明（仅读者视角） | `\begin{boundarybox}[真机接口与运行边界说明：...]` |
 | `safetybox` | 安全红线与硬性操作禁令 | `\begin{safetybox}[红线警示：...]` |
 | `ideologybox` | 课程思政与工程素养专栏（每章 1 处） | `\begin{ideologybox}[课程思政与工程素养：...]` |
 | `definition` / `proposition` | 正式定义 / 命题（**统一双花括号**） | `\begin{definition}{标题}{XX-YY-name}` |
@@ -56,12 +56,12 @@ angle = positions[names.index('boom_joint')]
 ### 3. 标准化表格环境（禁止手写各异的绝对列宽 `cm`）
 - **故障排查矩阵**：`\begin{troubleshoottable}{表题}{tab:XX-YY-troubleshoot} ... \end{troubleshoottable}`
 - **安全检查清单**（固定在当前小节标题下方，不漂移）：`\begin{safetychecktable}{表题}{tab:XX-YY-safety-checklist} ... \end{safetychecktable}`（四列：`序号 & 检查项 & 现场核验标准 & \chkbox`）
-- **结果定量评价表**（固定在当前小节标题下方，不漂移）：`\begin{evalrubrictable}{表题}{tab:XX-YY-eval-rubric} ... \end{evalrubrictable}`（四列：`评价指标 & 测量方法 & 验收合格阈值 & \recordline`）
 - **通用自定义表格**：列宽一律用相对宽度 `L{0.20\linewidth}` / `C{0.12\linewidth}` / `Y`（基于 `tabularx`），禁止混用固定厘米数导致窄列文字撞车。
+- **不设一刀切的统一“实验结果定量评价表”**：不同主机算力、网络条件与硬件批次的实测指标标准各异，教材不在末节强制给出统一的量化阈值评价表。
 
 ### 4. 综合实践末节与章末 `outro.tex` 统一结构
-- **综合实践末节**（如 `section06/section.tex`）：固定四小节——① 实验准备与环境核验 → ② 分阶段实验步骤 → ③ 实验室安全检查清单（`safetychecktable`）→ ④ 实验结果定量评价表（`evalrubrictable`）。
-- **章末收束（`outro.tex`）**：固定三段式——① `\chapterfaq`（常见问题排障，编号问答式，**不再把排障表塞在末节里**）→ ② `\begin{chapterproblems} ... \end{chapterproblems}`（自动生成“第X章习题与 AI+X 拓展”）→ ③ `\begin{answerhints} ... \end{answerhints}`（参考思路与答案提示）。
+- **综合实践末节**（如 `section06/section.tex`）：固定三小节——① 实验准备与环境核验 → ② 分阶段实验步骤 → ③ 实验室安全检查清单（`safetychecktable`）。
+- **章末收束（`outro.tex`）**：固定三段式——① `\chapterfaq`（常见问题排障，编号问答式，**不再把排障表塞在末节里**）→ ② `\begin{chapterproblems} ... \end{chapterproblems}`（自动生成“第X章习题”，**不刻意冠以或强加“AI+X”标签**）→ ③ `\begin{answerhints} ... \end{answerhints}`（参考思路与答案提示）。
 
 ---
 

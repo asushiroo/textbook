@@ -89,7 +89,7 @@ text_book_cumt/
 - 凡涉及 `context/` 未记载的 Joule 0 私有事实（如实际 Ubuntu/ROS 2 版本、主控算力、关节限位、真实话题名、传感器型号、实测尺寸等），**严禁凭空猜测编造**。
 - 将本节全部未知项打包向用户提问：
   - **用户给出明确答复后**：立刻按分类结构化写入对应 `context/*.md`，并注明确认日期（`YYYY-MM-DD`），同步从 `context/open_questions.md` 移除已解决项；
-  - **用户表示暂不确定、先按假设推进**：在正文用 `\begin{boundarybox}` 醒目标注“待真机实测核验（附录 C）”，同时将该项记入 `context/open_questions.md`。
+  - **用户表示暂不确定、先按假设推进**：在正文用 `\begin{boundarybox}` 醒目标注“具体参数请以设备实机接口手册与现场探测结果为准”（**严禁**在教材正文中出现 `教材目录 V4`、`附录 C`、`附录 E`、`仓库 context/` 等内部开发资料名称），同时将该项记入 `context/open_questions.md`。
 - 即使在日常对话中用户顺带提及私有信息、专有名词约定或编写决策，Agent 也须主动沉淀回 `context/` 对应文件。
 
 #### 3.2 图片缺失分层判定与强制中断
@@ -108,7 +108,7 @@ text_book_cumt/
 1. **统一体例与共享模板（强制对齐，防止分工格式漂移）**：
    - 每章结构对齐总纲附录 E，所有版式与环境定义严格遵循 [context/template_style_guide.md](context/template_style_guide.md)，新章/新节从 `common/latex/templates/` 样板起步：
    - **代码框统一使用 `BookPanel`**（`common/latex/codebox.tex`）：命令用 `style=bookCommand`、输出用 `style=bookOutput`、源码用 `style=bookSource`（非 Python 语言显式指定 `language=YAML/Xacro/C++`），禁止新写裸 `lstlisting` 或自定义配色；
-   - **其余模板统一以第一册第 5 章为基准**：章首统一 `scenariobox` + 双栏 4 条 `introduction`（**所有章节均不加**毕业要求/课程思政/跨册职责三行映射表）；实践末节统一使用 `safetychecktable` 与 `evalrubrictable`；排查矩阵使用 `troubleshoottable`；章末 `outro.tex` 统一使用 `\chapterfaq` + `chapterproblems` + `answerhints`；正式定义/命题统一双花括号 `\begin{definition}{标题}{XX-YY-id}`；图题与表题末尾一律不加句号。
+   - **其余模板统一以第一册第 5 章为基准**：章首统一 `scenariobox` + 双栏 4 条 `introduction`（**所有章节均不加**毕业要求/课程思政/跨册职责三行映射表）；实践末节采用“实验准备与环境核验 → 分阶段实验步骤 → 实验室安全检查清单（`safetychecktable`）”三小节（**不加**一刀切的统一“实验结果定量评价表”）；排查矩阵使用 `troubleshoottable`；章末 `outro.tex` 统一使用 `\chapterfaq` + `chapterproblems`（标题为“第X章习题”，不刻意冠以或强加“AI+X”）+ `answerhints`；正式定义/命题统一双花括号 `\begin{definition}{标题}{XX-YY-id}`；图题与表题末尾一律不加句号；**教材正文严禁提及内部开发资料（如 `教材目录 V4`、`附录 C/E`、`context/` 仓库等）**。
 2. **自然人类表达（参考桑欣写作技法 + 高校教材校准）**：
    完整范例与对照库见 [context/writing_style_guide.md](context/writing_style_guide.md)，原书范本见 `ref/01 ROS 2机器人开发：从入门到实践/ROS2机器人开发：从入门到实践 (桑欣) .pdf`（典型参考页：第 3 章 PDF p.76–81 概念类比与代码逐块拆解；第 5 章 p.165–166 小节收束与自然过渡；第 6 章 p.173–175 章节场景导入）。核心要求：
    - **对话式陪伴感**：适度使用“我们”“你”“先别急”“接下来我们一起……”建立工程师带教感，同时保持本科正规出版教材的严谨专业，不使用网红昵称或轻浮网络梗。
