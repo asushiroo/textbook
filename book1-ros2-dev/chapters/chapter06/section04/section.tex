@@ -1,201 +1,287 @@
-% =========================================================================
-\section{ROS~2 通信层指令仲裁（多源控制权优先级切换）}
+\section[ROS 2 通信层指令仲裁]{ROS 2 通信层指令仲裁（多源控制权优先级切换）}
 \label{sec:06-04}
 
-想象一辆正在工地作业的挖掘机，驾驶室里同时伸出两双手抢方向盘：自主规划程序打算让回转平台以 $+0.20\,\mathrm{rad/s}$ 向左转，安全员发现左侧有人靠近，立刻拉动人工手柄以 $-0.50\,\mathrm{rad/s}$ 紧急向右回撤。如果两个节点直接往同一个 ROS~2 执行话题发消息，DDS 并不会替你做主，而是把两条相反的指令交替塞给底层驱动。几百毫秒内正反转来回拉扯，轻则电机抖动报过流，重则损坏减速箱甚至伤及周边人员。
+在矿山沙盘的自动装载演示中，自动程序还在给动臂发送抬升指令，操作员却想接手微调。打开节点关系图，两路消息都能到达控制程序。假如自动程序每秒发布 20 次，操作员的程序每秒只发布 5 次，刚刚发出的人工指令会不会马上被下一条自动指令覆盖？
 
-工业界的标准解法是在通信层加一道\keypoint{指令仲裁器（Command Arbiter / Multiplexer）}：上游每个控制源各走各的独立话题，统一汇总到仲裁节点，由它按确定性优先级选出唯一胜出者，再从单一出口发往执行链路。如果是轮式或履带底盘的 \code{geometry_msgs/msg/Twist} 速度指令，社区里有现成的 \code{twist_mux} 可以直接拿来用；面对 Joule~0 的四关节工作装置（\code{JointState} 速度向量），我们沿用同样的设计理念实现了专用仲裁器 \code{cmd_arbiter}，三路输入契约见表~\ref{tab:06-04-sources}。
+\subsection{把多路输入和唯一出口分开}
+
+如果两个回调都把刚收到的速度写到同一个变量里，控制程序读到的值取决于哪个回调最后写入。例如，人工请求刚写入，下一条自动请求就可能在控制程序读取之前将它覆盖。即使两路消息都可靠送达，这个问题仍然存在。
+
+\begin{definition}{指令仲裁}{06-04-arbitration}
+当多个来源请求控制同一对象时，按照预先约定的有效性条件和优先级，在每个决策时刻选出至多一路指令，并规定没有合格输入时如何处理，这个过程称为指令仲裁。
+\end{definition}
+
+在分组实验中，命名空间可以把甲、乙两组的话题分开。同一组内，自动程序与操作员却要控制同一个关节。我们为每个来源设置独立的输入话题，由一个仲裁节点接收全部请求，每次只给出一个选择结果。
 
 \begin{table}[htbp]
-\centering
-\caption{Joule~0 通信层多源控制权优先级与超时契约}
-\label{tab:06-04-sources}
-\small
-\begin{tabularx}{\linewidth}{L{0.15\linewidth}L{0.21\linewidth}C{0.11\linewidth}C{0.12\linewidth}Y}
+\centering\small
+\caption{动臂角速度请求的来源与优先级约定}\label{tab:06-04-sources}
+\begin{tabularx}{\linewidth}{@{}cllY@{}}
 \toprule
-控制源名称 & 相对输入话题 & 优先级 $p_i$ & 超时 $T_i$ & 工程角色说明 \\
+优先级 & 请求来源 & 相对话题名 & 本例中的用途\\
 \midrule
-\code{override} & \code{cmd/override} & 100 & 0.30~s & 安全员或紧急避让最高优先级通道，随时打断任何模式 \\
-\code{teleop} & \code{cmd/teleop} & 60 & 0.40~s & 人工手柄或键盘遥操作，随时接管自主程序 \\
-\code{auto} & \code{cmd/auto} & 20 & 0.50~s & 自主作业规划节点（第二册状态机/行为树或第三册策略节点） \\
+高 & 临时保持 & \code{cmd/override} & 请求角速度为零，暂时阻止其他请求通过\\
+中 & 人工微调 & \code{cmd/teleop} & 操作员接手，微调动臂角度\\
+低 & 自动作业 & \code{cmd/auto} & 提供自动程序计算的候选角速度\\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-\subsection{动手先行：亲眼观察抢占与防抖保持窗口}
+\keypoint{优先级由谁决定？}\quad 仲裁节点按表~\ref{tab:06-04-sources} 中的顺序检查输入。假设临时保持尚未发出，人工微调与自动作业的请求都有效，仲裁节点就选人工微调。即使自动程序的发布频率是人工程序的四倍，也不会改变这个结果。
 
-在终端 A 保持 6.1 节的 \code{joule0_system.launch.py}（\code{profile:=lab_bench}）运行，我们另开终端 B 盯住当前控制权归属话题，再到终端 C 依次拨动自主源和遥操作源的开关：
+\keypoint{为什么保留低优先级输入？}\quad 人工微调期间，自动程序可以继续更新自己的候选值。人工请求失效后，仲裁节点会检查自动程序最近一次提交的值是否仍然有效。能否恢复自动作业，还取决于应用规定的交接条件。
 
-\begin{BookPanel}{终端 B\quad 实时监听仲裁器当前控制权归属}{Bash}
-\begin{lstlisting}[style=bookCommand]
-ros2 topic echo /joule0/arbiter/active_source --qos-durability transient_local
-\end{lstlisting}
-\end{BookPanel}
+\keypoint{如果两个来源共用一个入口呢？}\quad 若两台遥操作终端都向 \code{cmd/teleop} 发布请求，它们就会改写同一条缓存记录。仲裁节点只知道消息来自人工微调话题，无法据此区分两名操作员。要给两名操作员设置不同的优先级，就要先区分他们的输入来源。
 
-\begin{BookPanel}{终端 C\quad 模拟自主运行、人工抢占与松手释放全过程}{Bash}
-\begin{lstlisting}[style=bookCommand]
-ros2 param set /joule0/mock_auto_cmd enabled true
-sleep 1
-ros2 param set /joule0/mock_teleop_cmd enabled true
-sleep 1
-ros2 param set /joule0/mock_teleop_cmd enabled false
-\end{lstlisting}
-\end{BookPanel}
+\keypoint{实验边界}\quad 本节用三个话题模拟动臂角速度请求，仲裁结果只写入终端。程序不连接设备，不申请控制租约，也不发布运动指令。表中的优先级是本次练习的约定。
 
-\begin{BookPanel}{运行结果\quad 终端 B 打印的四次控制权切换记录}{String}
-\begin{lstlisting}[style=bookOutput]
-data: none
----
-data: auto
----
-data: teleop
----
-data: holdoff
----
-data: auto
-\end{lstlisting}
-\end{BookPanel}
+\ifdefined\ReviewMode\ifdefstring{\ReviewMode}{section}{\clearpage}{}\fi
 
-看终端 B 打印的顺序，前三条都在意料之中：刚开始没人发指令是 \code{none}，打开自主源变成 \code{auto}，打开人工手柄瞬间切到 \code{teleop}。可停掉 \code{teleop} 之后，为什么没有立刻切回 \code{auto}，而是多出来一个停顿约 0.40~s 的 \code{holdoff}？你想一下操作员用摇杆点动纠偏的场景就明白了：人工稍微松一下手或者无线摇杆偶然丢了一两包，如果自主程序在几十毫秒内立刻“反扑”抢回控制权，动臂就会猛地往反方向一甩。刻意插进一段全零速度的\keypoint{释放保持窗口（Hold-off）}，既能滤掉切换抖动，又给操作员留出清晰的肉眼确认缓冲；而且如果这期间有更高优先级的 \code{override} 进来，保持窗口会被立刻打破，绝不耽误避险。
+\subsection{先判断有效性，再比较优先级}
 
-\subsection{确定性优先级仲裁规则与时序分析}
+把三路输入依次记作 \code{override}、\code{teleop} 和 \code{auto}。每一路只保留最近一次通过格式检查的请求，同时记下本机处理它的时刻。每隔 0.1~s，仲裁节点从最高优先级开始检查，找到第一路有效输入就结束本轮选择。
 
-把刚才观察到的现象抽象成严格的数学规则，就得到了 \code{cmd_arbiter} 的设计依据：
+\keypoint{（1）何时失效}\quad 在本例中，三路输入的有效期都设为 1.0~s。若本机当前时刻与记录时刻之差小于 1.0~s，且不为负，该路就参与选择。刚好达到 1.0~s 时已经失效。没有合格输入时，记为 \code{none}。
 
-\begin{definition}{带防抖保持窗口的确定性优先级仲裁规则}{06-04-arbiter-rules}
-设已注册的控制源集合为 $\mathcal{S} = \{(s_i, p_i, T_i)\}_{i=1}^{K}$，并按优先级从高到低排序。在任意评估时刻 $t$，称控制源 $s_i$ 为\textbf{新鲜活跃源}当且仅当其最近一次到达时刻 $t_{\mathrm{rx},i}$ 满足 $0 \le t - t_{\mathrm{rx},i} \le T_i$，记全体新鲜活跃源为 $\mathcal{A}(t)$。引入释放保持窗口 $T_{\mathrm{hold}} > 0$，仲裁输出 $(\mathrm{owner}(t),\,\mathbf{v}_{\mathrm{out}}(t))$ 遵循三条规则：
-\begin{enumerate}
-  \item \textbf{即时向上抢占：}只要 $\mathcal{A}(t)$ 中最高优先级源 $s^\star = \arg\max_{s_i \in \mathcal{A}(t)} p_i$ 满足 $p_{s^\star} \ge p_{\mathrm{prev}}$，或者当前不在保持期内，就立即把控制权交给 $s^\star$ 并透传其速度指令。
-  \item \textbf{向下释放防抖保持：}当前一任高优先级持有者 $s_{\mathrm{prev}}$ 在时刻 $t_{\mathrm{exp}}$ 超时退出时，启动保护窗 $[t_{\mathrm{exp}},\, t_{\mathrm{exp}} + T_{\mathrm{hold}})$；窗口内屏蔽所有低优先级源（$p_i < p_{\mathrm{prev}}$），强制输出零速 $\mathbf{v}_{\mathrm{out}} = \mathbf{0}$ 且广播归属为 \code{holdoff}。
-  \item \textbf{无活跃源默认静止：}当 $\mathcal{A}(t) = \varnothing$ 时，输出零速 $\mathbf{v}_{\mathrm{out}} = \mathbf{0}$，归属记为 \code{none}。
-\end{enumerate}
-\end{definition}
+\keypoint{（2）零值能不能接管？}\quad 临时保持请求的值是 0。若用速度值的真假判断输入是否存在，Python 会把 0 当作假，继续向下选择。这会让低优先级指令在保持期间通过。因此，资格判断只看该路是否有合格记录以及记录是否过期。
 
-图~\ref{fig:06-04-arbiter-timeline} 把 $t_0$ 到 $t_4$ 整条时间轴画了出来：从 $t_0$ 开始 \code{auto} 一直发 $+0.20\,\mathrm{rad/s}$；$t_1$ 时刻 \code{teleop} 一到，控制权零延迟切过去；$t_2$ 时刻操作员松手，仲裁器先等满超时窗 $T_{\mathrm{teleop}}$ 确认人工真的退出了（到 $t_3$），接着进入零速 \code{holdoff} 窗 $T_{\mathrm{hold}}$，直到 $t_4$ 才把控制权平稳交还给 \code{auto}。
+\begin{example}[按时间顺序推导切换结果]
+自动程序从 0.0~s 起每隔 0.2~s 提交一次 $+0.20$~rad/s，最后一次在 2.0~s。人工程序只在 0.4~s 提交一次 $-0.10$~rad/s，临时保持只在 0.8~s 提交一次零值。假设同一时刻先更新缓存，再做选择。保持请求过期后，哪一路会被选中？
+\end{example}
 
+% 横轴按秒等比例绘制。上三行是有效区间，最下一行是分段选择结果。
 \begin{figure}[htbp]
 \centering
-\begin{tikzpicture}[x=0.95cm, y=0.70cm, >=Stealth]
-  % Time axis
-  \draw[->, structurecolor, thick] (0,0) -- (12.2,0) node[right, font=\footnotesize]{时间 $t$};
-  \foreach \x/\lbl in {0.5/$t_0$, 3.0/$t_1$, 6.0/$t_2$, 7.8/$t_3$, 9.6/$t_4$} {
-    \draw[gray!60, dashed] (\x, 0) -- (\x, 5.2);
-    \node[below, font=\scriptsize, text=structurecolor] at (\x, 0) {\lbl};
-  }
-
-  % Row 1: auto input (y=4.3)
-  \node[left, font=\footnotesize] at (0, 4.3) {\texttt{cmd/auto} (20)};
-  \fill[third!25, draw=third] (0.5, 3.95) rectangle (11.6, 4.65);
-  \node[font=\scriptsize, text=structurecolor] at (6.0, 4.3) {持续发送 $+0.20\;\mathrm{rad/s}$};
-
-  % Row 2: teleop input (y=2.8)
-  \node[left, font=\footnotesize] at (0, 2.8) {\texttt{cmd/teleop} (60)};
-  \fill[second!25, draw=second] (3.0, 2.45) rectangle (6.0, 3.15);
-  \node[font=\scriptsize, text=second!90!black] at (4.5, 2.8) {人工抢占 $-0.50\;\mathrm{rad/s}$};
-
-  % Row 3: arbiter output (y=1.1)
-  \node[left, font=\footnotesize\bfseries, text=structurecolor] at (0, 1.1) {\texttt{cmd/arbitrated}};
-  \fill[third!25, draw=third] (0.5, 0.72) rectangle (3.0, 1.48);
-  \node[font=\scriptsize] at (1.75, 1.1) {\texttt{auto} ($+0.20$)};
-
-  \fill[second!28, draw=second] (3.0, 0.72) rectangle (7.8, 1.48);
-  \node[font=\scriptsize] at (4.5, 1.1) {\texttt{teleop} ($-0.50$)};
-  \draw[second, dashed] (6.0, 0.72) -- (6.0, 1.48);
-  \node[font=\tiny, text=second!90!black] at (6.9, 1.1) {超时 $T_{\mathrm{teleop}}$};
-
-  \fill[safetyred!18, draw=safetyred, dashed] (7.8, 0.72) rectangle (9.6, 1.48);
-  \node[font=\scriptsize, text=safetyred] at (8.7, 1.1) {\texttt{holdoff} ($0.0$)};
-
-  \fill[third!25, draw=third] (9.6, 0.72) rectangle (11.6, 1.48);
-  \node[font=\scriptsize] at (10.6, 1.1) {\texttt{auto} ($+0.20$)};
-
-  % Braces
-  \draw[decorate, decoration={brace, amplitude=4pt}, second] (6.0, 1.68) -- (7.8, 1.68)
-        node[midway, above=3pt, font=\tiny, text=second]{源超时判定};
-  \draw[decorate, decoration={brace, amplitude=4pt}, safetyred] (7.8, 1.68) -- (9.6, 1.68)
-        node[midway, above=3pt, font=\tiny, text=safetyred]{保持窗 $T_{\mathrm{hold}}$};
-  \node[above, font=\scriptsize\bfseries, text=main] at (3.0, 5.2) {零延迟抢占};
+\begin{tikzpicture}[x=.231\linewidth,y=1mm,font=\small,
+   lane/.style={anchor=east,inner sep=0pt,text=structurecolor},
+   note/.style={font=\footnotesize,inner sep=1.2pt,text=structurecolor},
+   guide/.style={structurecolor!38,dash pattern=on 1.7pt off 1.6pt,line width=.45pt},
+   chosen/.style={text=white,align=center,inner sep=0pt,font=\small\bfseries}]
+% 以实心点与空心点区分更新和失效，黑白印刷时仍能辨读。
+\fill[structurecolor] (.40,56) circle[radius=2.1pt];
+\node[note,anchor=west] at (.46,56) {写入缓存};
+\draw[structurecolor,line width=2.2pt] (1.25,56)--(1.48,56);
+\node[note,anchor=west] at (1.51,56) {请求有效};
+\draw[structurecolor,fill=white,line width=.85pt] (2.38,56) circle[radius=2.3pt];
+\node[note,anchor=west] at (2.44,56) {请求失效};
+\node[lane] at (-.15,48) {时间 / s};
+\draw[structurecolor!75,-{Stealth[length=1.8mm]}] (0,45)--(3.48,45);
+\foreach \t in {0.0,0.4,0.8,1.4,1.8,3.0}{
+  \draw[guide] (\t,45)--(\t,10);
+  \draw[structurecolor] (\t,45)--(\t,46);
+  \node[note,anchor=south] at (\t,46) {\t};}
+\foreach \y/\name in {38/临时保持,28/人工微调,18/自动作业}{
+  \draw[structurecolor!16,line width=.4pt] (0,\y)--(3.46,\y);
+  \node[lane] at (-.15,\y) {\name};}
+\foreach \a/\b/\y/\ink in {0.8/1.8/38/second,0.4/1.4/28/main,0/3.0/18/structurecolor}{
+  \draw[\ink,line width=2.2pt] (\a,\y)--(\b,\y);
+  \fill[\ink] (\a,\y) circle[radius=2.35pt];
+  \draw[\ink,fill=white,line width=.9pt] (\b,\y) circle[radius=2.5pt];}
+\foreach \i in {1,...,10}{\fill[structurecolor] ({\i/5},18) circle[radius=2.35pt];}
+\draw[structurecolor!70,line width=.55pt] (2.0,19.1)--(2.08,24)--(2.17,24);
+\node[note,anchor=west] at (2.19,24) {2.0~s 最后一次写入};
+% 选中带的分界与请求时刻共用坐标。1.4 s 时只失效，不切换。
+\node[lane,font=\small\bfseries] at (-.15,4) {选中来源};
+\foreach \a/\b/\ink/\name/\val in {0/.4/structurecolor/自动/+0.20,.4/.8/main/人工/-0.10,.8/1.8/second/保持/0.00,1.8/3/structurecolor/自动/+0.20}{
+  \fill[\ink] (\a,-2) rectangle (\b,10);
+  \node[chosen] at ({(\a+\b)/2},4) {\name\\[-1pt]\normalfont\footnotesize$\val$};}
+\fill[structurecolor!9] (3,-2) rectangle (3.46,10);
+\node[chosen,text=structurecolor] at (3.23,4) {无输入\\[-1pt]\normalfont\footnotesize\ttfamily none};
+\foreach \t in {0.4,0.8,1.8,3.0}{\draw[white,line width=.75pt] (\t,-2)--(\t,10);}
 \end{tikzpicture}
-\caption{多源指令优先级抢占、源超时判定与防抖释放保持窗口（\texttt{holdoff}）时序示意图}
-\label{fig:06-04-arbiter-timeline}
+\par\vspace{4pt}
+\caption{三路请求的有效区间与仲裁结果（角速度单位为 rad/s）}\label{fig:06-04-arb}
 \end{figure}
 
-\subsection{仲裁核心与 ROS~2 节点源码拆解}
+\begin{solution}
+图~\ref{fig:06-04-arb} 的上三行按优先级从高到低排列。沿竖虚线向下读，跳过表示失效的空心点，找到的第一条有效线段就对应本轮选中的来源。
 
-和 6.3 节一样，我们把纯逻辑写进 \code{arbitration_core.py}，把多话题订阅和广播交给 \code{cmd_arbiter_node.py}。先看核心选择函数 \code{select()}：
+在 1.4~s 处，人工请求已失效，临时保持仍有效，选中值仍为零。到 1.8~s 时，保持请求也失效了，只有自动请求有效，选中值变为 $+0.20$~rad/s。自动请求最后一次写入缓存的时刻是 2.0~s，因此到 3.0~s 才失效。
+\end{solution}
 
-\begin{BookPanel}{Python\quad 优先级仲裁与防抖保持核心}{joule0\_bringup/arbitration\_core.py}
+\keypoint{零值与无输入}\quad 在 0.8~s 处，仲裁节点选中了一条角速度为零的请求。到 3.0~s 时，三路都已失效，结果为 \code{none}。若只记录速度数值，就容易混淆这两种情况。
+
+\keypoint{从时序图到程序}\quad 每一路只需记录处理时刻和候选角速度。每轮选择都先把结果设为 \code{none}，再按优先级检查各路记录，避免所有请求都过期后仍沿用上一轮的结果。
+
+图中各时刻按题设推演。程序用本机单调时钟计算请求在缓存中的停留时间，无法据此判断从发送到写入缓存经历了多长时间。实际切换还要等定时回调执行。
+
+\ifdefined\ReviewMode\ifdefstring{\ReviewMode}{section}{\clearpage}{}\fi
+
+\subsection{用订阅回调缓存各路请求}
+
+本例借用 \href{https://github.com/ros2/common_interfaces/blob/lyrical/sensor_msgs/msg/JointState.msg}{\texttt{sensor\_msgs/msg/JointState}} 表示模拟输入。该消息通常描述关节状态。我们在练习话题上约定，\code{name} 中只有 \code{boom} 一项，\code{velocity} 中只有一个以 rad/s 为单位的候选角速度。正负号只表示符号相反的请求，不对应具体机型的抬升或下降方向。
+
+将以下代码保存为 \code{arbiter.py}，下一页的代码接在同一文件末尾。
+
+\begin{BookPanel}{Python\quad 导入依赖并建立三路输入缓存}{arbiter.py}
 \begin{lstlisting}[style=bookSource]
-class CommandArbiterCore:
-    def select(self, now_sec: float) -> ArbitrationDecision:
-        fresh_specs = [s for s in self._sources if self._is_fresh(s, now_sec)]
+import math
+from functools import partial
+from time import monotonic
+import rclpy
+from rclpy.node import Node
+from rclpy.executors import ExternalShutdownException
+from sensor_msgs.msg import JointState
 
-        # If previous higher-priority owner just timed out, enforce release hold-off.
-        if self._last_owner is not None:
-            prev_spec = self._spec_map[self._last_owner]
-            if not self._is_fresh(prev_spec, now_sec):
-                self._hold_until_sec = max(
-                    self._hold_until_sec, now_sec + self._release_hold_sec
-                )
-                self._last_owner = None
+ORDER = ('override', 'teleop', 'auto')
 
-        if not fresh_specs:
-            return ArbitrationDecision(
-                active_source='none', velocities=self._zero,
-                in_holdoff=(now_sec < self._hold_until_sec), reason='no_fresh_source',
-            )
 
-        best = fresh_specs[0]
-        # During hold-off window, block lower-priority sources from immediately reclaiming.
-        if now_sec < self._hold_until_sec and best.priority < self._last_owner_priority:
-            return ArbitrationDecision(
-                active_source='holdoff', velocities=self._zero,
-                in_holdoff=True, reason=f'holdoff_blocks_{best.name}',
-            )
+class Arbiter(Node):
+    def __init__(self):
+        super().__init__('arbiter', namespace='/lab64')
+        self.cache = {}
+        self.last = None
+        for key in ORDER:
+            self.create_subscription(JointState, 'cmd/' + key,
+                                     partial(self.receive, key), 1)
+        self.create_timer(0.1, self.select)
 
-        self._last_owner = best.name
-        self._last_owner_priority = best.priority
-        self._hold_until_sec = 0.0
-        return ArbitrationDecision(
-            active_source=best.name,
-            velocities=self._samples[best.name].velocities,
-            in_holdoff=False, reason='selected',
-        )
+    def receive(self, key, msg):
+        if msg.name != ['boom'] or len(msg.velocity) != 1:
+            return
+        v = msg.velocity[0]
+        if math.isfinite(v) and (key != 'override' or v == 0.0):
+            self.cache[key] = (monotonic(), v)
 \end{lstlisting}
 \end{BookPanel}
 
-这段 35 行的核心逻辑非常干净：\textbf{第 3 行}从已按优先级降序排好的 \code{_sources} 中挑出仍在超时窗内的活跃源，因此只要列表非空，排在首位的 \code{fresh_specs[0]} 天然就是优先级最高的候选者；\textbf{第 6--12 行}检查“上一任控制权持有者是不是刚刚过期”，一旦过期立刻把 \code{_hold_until_sec} 往后推一个 \code{_release_hold_sec}；\textbf{第 22--26 行}则是防抖保持的精髓——只挡住优先级\textbf{低于}前任的源（例如 \code{auto}），如果这期间冒出优先级更高的 \code{override}，条件 \code{best.priority < self._last_owner_priority} 不成立，它会直接跳过拦截立即接管，并在第 30 行清零保持窗。
+\keypoint{来源与回调的对应关系}\quad \code{ORDER} 按优先级从高到低排列。循环为每个话题创建一个订阅，用 \code{partial} 把当前的 \code{key} 绑定为回调的第一个参数。收到人工消息时，节点调用 \code{receive('teleop', msg)}。
 
-再看外层 ROS~2 节点 \code{cmd_arbiter_node.py} 里最容易写出隐蔽 Bug 的三个工程细节：
+\keypoint{两层缓存各管什么？}\quad 订阅深度 1 限制每路订阅保留的未处理样本数。\code{self.cache} 则保存各路最近一次有效输入。若三路回调都写成 \code{self.latest = msg}，即使订阅深度设为 1，也会丢失比较各路请求所需的信息。
 
-\begin{BookPanel}{Python\quad 仲裁节点多话题绑定、关节对齐与归属广播}{joule0\_bringup/cmd\_arbiter\_node.py}
+\keypoint{异常样本}\quad 键名错误、速度缺失、非有限数以及发往保持入口的非零值均被忽略。无效消息不会刷新时间戳，也不会清除已经缓存的上一条有效请求。旧请求只在原有效期内继续参与选择。
+
+\ifdefined\ReviewMode\ifdefstring{\ReviewMode}{section}{\clearpage}{}\fi
+
+\subsection{用定时回调选择当前来源}
+
+接着编写 \code{select}，与 \code{receive} 保持相同缩进。从 \code{rclpy.init()} 开始顶格书写。
+
+\begin{BookPanel}{Python\quad 选择第一路有效输入并记录变化}{arbiter.py}
 \begin{lstlisting}[style=bookSource]
-        self._subs = []
-        for name, topic in zip(names, topics):
-            sub = self.create_subscription(
-                JointState, str(topic),
-                lambda msg, src=str(name): self._on_cmd(src, msg), 10,
-            )
-            self._subs.append(sub)
+    def select(self):
+        now = monotonic()
+        result = 'none'
+        for key in ORDER:
+            if key in self.cache:
+                stamp, v = self.cache[key]
+                if 0 <= now - stamp < 1.0:
+                    result = f'{key} {v:.2f}'
+                    break
+        if result != self.last:
+            self.get_logger().info(result)
+            self.last = result
 
-        owner_qos = QoSProfile(
-            reliability=ReliabilityPolicy.RELIABLE,
-            durability=DurabilityPolicy.TRANSIENT_LOCAL,
-            history=HistoryPolicy.KEEP_LAST, depth=1,
-        )
-        self._cmd_pub = self.create_publisher(JointState, out_topic, 10)
-        self._owner_pub = self.create_publisher(String, owner_topic, owner_qos)
 
-    def _on_cmd(self, source_name: str, msg: JointState) -> None:
-        vel_map = {}
-        for idx, jname in enumerate(msg.name):
-            if idx < len(msg.velocity):
-                vel_map[jname] = float(msg.velocity[idx])
-        ordered = [vel_map.get(j, 0.0) for j in self._joints]
-        self._core.update(source_name, ordered, self._now_sec())
+rclpy.init()
+node = Arbiter()
+try:
+    rclpy.spin(node)
+except (KeyboardInterrupt, ExternalShutdownException):
+    pass
+finally:
+    node.destroy_node()
+    rclpy.try_shutdown()
 \end{lstlisting}
 \end{BookPanel}
 
-请重点留意这三处巧思：第一，第 5 行的匿名回调写成 \code{lambda msg, src=str(name): self._on_cmd(src, msg)}，故意用默认参数 \code{src=str(name)} 把循环变量提前绑定；要是漏写 \code{src=} 直接在 lambda 里引用 \code{name}，Python 闭包会让所有订阅者最终全绑定到循环的最后一个源 \code{auto} 上，这是多人踩过的经典坑。第二，第 9--13 行给 \code{arbiter/active_source} 配了 \code{TRANSIENT_LOCAL} 持久性，这样哪怕监控面板是中途才打开的，也能第一时间看到当前归属（正是刚才我们在终端 B 立刻看到 \code{data: none} 的原因）。第三，第 17--23 行的 \code{_on_cmd} 不假设上游消息里的关节顺序和本地完全一致，而是按 \code{msg.name} 查字典重排成统一顺序，缺省关节自动补零；同时节点在发布 \code{cmd/arbitrated} 时还会把胜出源名写进 \code{header.frame_id}，到了第 7 章回放 \code{rosbag2} 排查事故时，随手抽一条速度消息就能立刻认出是谁发的。
+\keypoint{一次选择只读一次时钟}\quad 三路输入都用同一个 \code{now} 判断是否过期。找到第一路有效输入后，\code{break} 立即结束循环。若删掉这条语句，后面仍然有效的低优先级输入就会覆盖先前的结果。
 
-现在，仲裁器已经保证了同一时刻只有一位合法“驾驶员”握着方向盘。可万一这位驾驶员的笔记本突然死机、无线信号中断、程序算出了 \code{NaN}，或者现场有人按下了急停，谁来做最后一道“一票否决”的拦停？这就轮到本章最关键的一环——安全门节点登场了。
+\keypoint{选择与记录分开}\quad 每隔 0.1~s 选择一次。只有来源或保留两位小数后的显示值改变时才打印日志。不能用日志行数推算回调次数。
+
+\keypoint{入口与退出}\quad \code{rclpy.spin(node)} 调度回调。订阅和定时器同属默认互斥回调组，缓存读写不会交错执行。退出时销毁节点并清理上下文。
+
+\keypoint{准备离线环境}\quad 在同一台装有 ROS~2 Lyrical 和 Fast DDS 的 Ubuntu 计算机上打开四个 Bash 终端 A、B、C、D，分别执行以下命令。域 64 被占用时，统一换用空闲域。
+
+\begin{BookPanel}{终端 A、B、C、D\quad 设置本机发现范围}{Bash}
+\begin{lstlisting}[style=bookCommand]
+source /opt/ros/lyrical/setup.bash
+export ROS_DOMAIN_ID=64
+export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+unset ROS_STATIC_PEERS
+\end{lstlisting}
+\end{BookPanel}
+
+\ifdefined\ReviewMode\ifdefstring{\ReviewMode}{section}{\clearpage}{}\fi
+
+\subsection{课堂练习\quad 复现接管、保持与回退}
+
+\lab 在终端 A 进入脚本所在目录，执行 \code{python3 arbiter.py}。首次选择时还没有输入，日志应显示 \code{none}。节点的命名空间为 \code{/lab64}，因此相对话题 \code{cmd/auto} 的全名是 \code{/lab64/cmd/auto}。
+
+\keypoint{（1）让两路持续竞争}\quad 在 B 启动自动输入。等 A 显示 \code{auto 0.20} 后，保持 B 运行，再启动 C。两路请求的符号相反，便于分辨选中的来源。
+\begin{BookPanel}{终端 B\quad 每秒发布 20 次自动请求}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic pub -r 20 /lab64/cmd/auto sensor_msgs/msg/JointState \
+  "{name: ['boom'], velocity: [0.20]}"
+\end{lstlisting}
+\end{BookPanel}
+
+\begin{BookPanel}{终端 C\quad 每秒发布 5 次人工请求}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic pub -r 5 /lab64/cmd/teleop sensor_msgs/msg/JointState \
+  "{name: ['boom'], velocity: [-0.10]}"
+\end{lstlisting}
+\end{BookPanel}
+
+尽管 B 的频率是 C 的 4 倍，只要人工输入持续有效，A 就应保持 \code{teleop -0.10}。如果结果在两路间反复切换，先检查 C 是否持续发布，再检查回调是否及时执行。
+
+\keypoint{（2）插入一次保持请求}\quad 保持 B、C 运行，在 D 只发一条零值请求。观察 A 中接下来的两次变化。先不要停止 C。
+\begin{BookPanel}{终端 D\quad 单次请求临时保持}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic pub --once /lab64/cmd/override sensor_msgs/msg/JointState \
+  "{name: ['boom'], velocity: [0.0]}"
+\end{lstlisting}
+\end{BookPanel}
+
+\keypoint{（3）依次撤去输入}\quad 等 A 恢复显示 \code{teleop -0.10}，在 C 按 \code{Ctrl+C}。等 A 转为 \code{auto 0.20} 后，再停止 B。观察到 \code{none} 后才停止 A。
+
+\begin{BookPanel}{预期日志\quad 省略时间和节点名前缀}{arbiter}
+\begin{lstlisting}[style=bookOutput]
+none
+auto 0.20
+teleop -0.10
+override 0.00
+teleop -0.10
+auto 0.20
+none
+\end{lstlisting}
+\end{BookPanel}
+
+\keypoint{为什么这次先回到人工输入？}\quad 图~\ref{fig:06-04-arb} 中人工请求只发了一次。这里 C 一直在更新，保持请求过期时人工输入仍然有效。若想复现图中的直接回退，可把 C 中的 \code{-r 5} 换成 \code{--once}，并在人工请求仍有效时送入保持请求。
+
+\ifdefined\ReviewMode\ifdefstring{\ReviewMode}{section}{\clearpage}{}\fi
+
+\subsection{从选中指令到取得设备控制权}
+
+在终端 A 看见 \code{teleop -0.10}，能否据此认定操作员已经接管 Joule~0？先看程序的最后一步。它只调用日志接口，既没有向设备申请租约，也没有提交动作。这里要区分三个问题：程序选中了谁，设备授权给谁，设备实际接受了哪一条动作。
+
+\begin{table}[htbp]
+\centering\small
+\caption{应用层选择、设备授权与动作接收的区别}\label{tab:06-04-layer}
+\begin{tabularx}{\linewidth}{@{}L{.18\linewidth}YY@{}}
+\toprule
+判断对象 & 可检查的依据 & 单凭这一依据不能推出什么\\
+\midrule
+应用选中的来源 & 各输入的有效期、优先级与仲裁日志 & 客户端已经取得设备控制权\\
+设备授权的客户端 & 申请应答中的租约标识和设备最新反馈中的持有者 & 该客户端之后发出的每条动作都会被接受\\
+具体动作 & 当前会话、租约、动作序号及依据的观测时间是否符合要求 & 关节已经按目标运动或停稳\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\keypoint{（1）优先级在哪里起作用？}\quad 在 \code{jlrobot-ros2} 版本 \code{de95a50} 中，\code{AcquireControl} 的请求包含会话、客户端标识和观测时间戳，没有供申请者填写优先级的字段。把 \code{teleop} 排在 \code{auto} 前面，只会改变本例的选择顺序，不能让一个客户端抢走另一个客户端的设备租约。
+
+申请获准后，客户端取得 \code{lease_id}，还要核对最新状态中的 \code{lan_control_holder} 与自身标识一致。应用内部切换指令来源与设备端更换租约持有者是两件事。租约被撤销或桥接会话改变后，客户端须重新申请，不能沿用旧租约。
+
+\keypoint{（2）为什么不能把日志里的数值直接发给设备？}\quad 实验中输入的是角速度，单位为 rad/s。项目动作消息 \code{RobotAction} 中的 \code{boom.angle_deg} 表示动臂目标角，单位为度。即使换算了角度单位，速度和位置仍是不同的物理量。仅靠话题重映射也不能把 \code{JointState} 转换成 \code{RobotAction}。
+
+\begin{safetybox}[失去输入后的处理]
+练习允许高优先级输入超时后自动回退，以便观察选择顺序。现场通信中断并不表示操作员同意交还控制权。不要把本例接到设备执行入口，也不能把 \code{none} 或临时保持当作停机确认。
+\end{safetybox}
+
+\keypoint{本节小结}\quad 为每路输入分别缓存请求，用同一时刻判断有效性，再按约定次序选择。零值可以是有效请求，无输入则须单独表示。下一节将讨论怎样识别失联，以及何时禁止自动恢复。
+
+\keypoint{思考与练习}\quad （1）若保持请求每隔 0.6~s 到达一次，人工请求每隔 0.2~s 到达一次，稳定后选择哪一路？如果保持消息改为非零值，原缓存何时失效？
+
+（2）有两个发布者同时向 \code{/lab64/cmd/teleop} 发送不同请求。现有代码能否区分它们？怎样调整输入话题与选择规则，才能为两者设置不同的优先级？
