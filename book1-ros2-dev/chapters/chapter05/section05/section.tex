@@ -106,9 +106,6 @@ RViz2 是可视化工具，不是安全监护或急停装置。它显示的姿�
 
 TF 查询还有时间窗口。RViz2 的当前画面通常跟随最新 TF，但日志分析、回放和延迟检查往往要按历史时间查询。回放时若 bag 时间、\code{/clock} 与 \code{use_sim_time} 不一致，画面可能停在旧帧，或者 \code{tf2_echo} 查不到对应时刻。遇到这类问题，先确认回放的时间源和所有节点的 \code{use_sim_time}，再判断模型姿态本身。
 
-\begin{example}[滑块能带动模型，真机接入后不动]
-模型预览时拖动 GUI，各关节都能正常运动。接上真机后，RViz2 里的模型仍能随滑块变化，设备却不动；\code{ros2 topic info /joint_states -v} 显示有两个发布者。停止 GUI 后模型不再更新，\code{ros2 topic echo /joint_states --once} 也收不到消息，进一步确认设备驱动当时没有发布状态。让设备进入允许状态并启动驱动后，模型恢复更新，但 \code{boom} 关节与设备反向；检查驱动输出，发现该关节按安装方向取反，而 URDF 的关节轴按另一方向定义。统一符号后，模型与设备才一致。
-\end{example}
 
 \begin{BookPanel}{终端 B\quad 排查真机显示时的常用命令}{Bash}
 \begin{lstlisting}[style=bookCommand]
