@@ -12,7 +12,10 @@ from std_msgs.msg import UInt32
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('role', choices=['pub', 'sub'])
-    role = parser.parse_args().role
+    parser.add_argument('--silent', action='store_true',
+                        help='Publisher skips liveliness assertions on ticks 16-30')
+    args = parser.parse_args()
+    role = args.role
     rclpy.init(args=[])
     node = rclpy.create_node('watch42_' + role)
     qos = QoSProfile(
@@ -29,8 +32,26 @@ def main():
 
     try:
         if role == 'sub':
+            last_rx = None
+            warned = False
+
+            def receive(msg):
+                nonlocal last_rx, warned
+                last_rx = monotonic()
+                warned = False
+                log(f'seq={msg.data}')
+
+            def check():
+                nonlocal warned
+                if last_rx is None or warned:
+                    return
+                if monotonic() - last_rx >= 0.6:
+                    log('data timeout')
+                    warned = True
+
+            node.create_timer(0.05, check)
             node.create_subscription(
-                UInt32, topic, lambda msg: log(f'seq={msg.data}'), qos,
+                UInt32, topic, receive, qos,
                 event_callbacks=SubscriptionEventCallbacks(liveliness=changed))
         else:
             pub = node.create_publisher(UInt32, topic, qos)
@@ -41,8 +62,9 @@ def main():
                 seq += 1
                 if 16 <= seq <= 30:
                     if seq == 16:
-                        log('assert only')
-                    pub.assert_liveliness()
+                        log('silent' if args.silent else 'assert only')
+                    if not args.silent:
+                        pub.assert_liveliness()
                 elif 31 <= seq <= 45:
                     if seq == 31:
                         log('silent')

@@ -4,7 +4,7 @@
 矿山沙盘旁有一块监视屏，远程操作台上还有一块。两块屏都要显示动臂角度。再接入一台记录数据的电脑，需要请设备端再发一路消息吗？我们先用两个终端试一试。
 
 \begin{introduction}[本节目标]
-  \item 能从端点信息判断状态与指令的流向
+  \item 能判断状态与指令的流向，验证一次限幅发布
   \item 能按关节名取值，区分重复观测和新观测
 \end{introduction}
 
@@ -110,53 +110,54 @@ position:
   \fill[main] (6.25,1.27) circle (1.6pt);
   \draw[flow,structurecolor] (pub.west) -- node[above]{控制话题} (1.78,-1.27);
 \end{tikzpicture}
-\caption{设备状态与控制指令的传送方向（按第 2 章的示例接口绘制）}
+\caption{设备状态与控制指令的传送方向（本机模拟）}
 \label{fig:04-01-flow}
 \end{figure}
 
-\begin{boundarybox}[第 2 章示例接口与本机练习的区别]
-表~\ref{tab:04-01-direction} 沿用第 2 章样例中的 \code{jlrobot_interfaces}。其中带 \code{.angle_deg} 后缀的字段用度表示。刚才发布的 \code{JointState} 用弧度表示转动关节位置。两种消息不能直接互换。真机的话题、单位、会话与控制权限仍待按附录 C 核验。
-\end{boundarybox}
+两个终端各自承担的任务见表~\ref{tab:04-01-direction}。刚才终端 A 扮演采集端。等到发送目标时，我们让终端 B 来发布，再用 A 扮演接收端。
 
 \begin{table}[htbp]
 \centering
-\caption{Joule 0 两类话题在开发机一侧的使用方式}
+\caption{在开发机上模拟状态与目标的传送}
 \label{tab:04-01-direction}
+\small
 \begin{tabular}{llll}
 \toprule
-用途 & 开发机一侧 & 消息类型 & 需要核对的内容\\
+方向 & 练习话题 & 消息类型 & 角度所在字段\\
 \midrule
-读取状态 & 订阅 & \texttt{jlrobot\_interfaces/msg/RobotState} & 观测时间、角度键名\\
-发送目标 & 发布 & \texttt{jlrobot\_interfaces/msg/RobotAction} & 控制租约、指令序号\\
+A 到 B & \code{/joule0_lab/state41} & \code{sensor_msgs/msg/JointState} & \code{position}\\
+B 到 A & \code{/joule0_lab/target41} & \code{std_msgs/msg/Float64} & \code{data}\\
 \bottomrule
 \end{tabular}
 \end{table}
 
-表~\ref{tab:04-01-direction} 中的 \texttt{RobotAction} 名称里有 \texttt{Action}，类型路径中却写着 \texttt{msg}。它是一种消息。发布一次这样的消息，发布者不会因此得到一份说明动臂是否到位的任务结果。第 4.5 节将用动作接口组织目标、反馈和结果。
+\begin{boundarybox}[待真机实测核验（附录 C）]
+本节用两个本机话题演示通信方向，角度均以弧度传送。Joule~0 真机的话题名、消息类型、单位和控制权限须另行核验。练习期间关闭设备桥接程序，目标只送到终端显示。
+\end{boundarybox}
 
 \subsection{把读数过程写进订阅回调}
 
-如果你把刚才的第二个数写成 \texttt{msg.position[1]}，在这个例子里完全正确。不过，采集程序改了关节排列次序，程序还能读对吗？先看第 2 章样例中的一对消息。
+如果你把刚才的第二个数写成 \texttt{msg.position[1]}，在这个例子里完全正确。不过，采集程序改了关节排列次序，程序还能读对吗？我们把刚才的关节名和位置抄在纸上，换个次序试试。
 
 \begin{example}[两条消息中的动臂角度]
-下面摘录同一设备、同一会话的两条模拟消息。若每次都取 \texttt{values[1]}，屏幕上会显示哪两个数？动臂角度实际改变了多少？
+下面两行位置数组均以弧度为单位。若每次都取 \texttt{position[1]}，屏幕上会显示哪两个数？动臂角度实际改变了多少？
 \end{example}
 
 \begin{samepage}
 \begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
-keys:   ['arm.angle_deg', 'boom.angle_deg']
-values: [38.0, 12.5]
+name:     [arm_joint, boom_joint]
+position: [0.663225, 0.218166]
 
-keys:   ['boom.angle_deg', 'arm.angle_deg']
-values: [12.7, 38.0]
+name:     [boom_joint, arm_joint]
+position: [0.221657, 0.663225]
 \end{Verbatim}
 \end{samepage}
 
 \begin{solution}\quad
-取下标 1，会读到 $12.5$ 和 $38.0$。第二条消息中，\texttt{boom.angle\_deg} 位于下标 0，应取 \texttt{values[0]}。两次动臂角度之差为 $12.7^\circ-12.5^\circ=0.2^\circ$。按固定下标算出的 $25.5^\circ$ 来自不同关节。
+取下标 1，先后读到 $0.218166$ 和 $0.663225$ 弧度，换算得 $12.5^\circ$ 和 $38.0^\circ$。第二次读到的是斗杆角度。沿着 \code{boom_joint} 找，第二次应取下标 0。动臂转过的角度约为 $(0.221657-0.218166)\times180^\circ/\pi\approx0.2^\circ$。
 \end{solution}
 
-回到标准消息，把例题中的 \texttt{keys} 换成 \texttt{name}，把 \texttt{values} 换成 \texttt{position}。在第一册根目录打开 \code{examples/chapter04/watch41.py}。先看其中只负责取值的函数。
+在第一册根目录打开 \code{examples/chapter04/watch41.py}。先看其中只负责取值的函数。
 
 \begin{samepage}
 \begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
@@ -266,8 +267,33 @@ new t=8400000000 boom=12.5 deg
 按消息中的采样时刻计算，间隔是 $(8\,400\,000\,000-8\,000\,000\,000)/10^9=0.4$ 秒。敲命令花的时间会改变本机接收间隔，不改变我们填入的模拟采样间隔。不能用开发机的接收时刻直接减去设备单调时钟的读数来估算传输延迟。
 \end{solution}
 
+\subsection{把目标送回另一个终端}
+
+回到章首。动臂最近一次读数是 $12.5^\circ$，操作员希望它到 $13.0^\circ$。假设屏幕上的模拟指针每次最多走 $0.3^\circ$，第一步该把目标放在哪里？请先写下答案，再在终端 A 等待目标。
+
+\begin{samepage}
+\begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
+ros2 topic echo /joule0_lab/target41 std_msgs/msg/Float64 --once
+\end{Verbatim}
+\end{samepage}
+
+在终端 B 的第一册根目录执行 \code{python3 examples/chapter04/target41.py}。B 打印 \code{sent 12.8 deg}，A 收到 \code{data: 0.2234021442552742}，换算后也是 $12.8^\circ$。若 B 显示 \code{no subscriber}，请检查 A 是否在订阅、两端通信域是否相同。
+
+打开程序，找到 \code{limit_step}。函数先检查三个输入都是有限数，步长为正，随后只用两行就能处理两个方向的变化。
+
+\begin{samepage}
+\begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
+delta = max(-step, min(step, target - current))
+return current + delta
+\end{Verbatim}
+\end{samepage}
+
+目标比读数高 $0.5^\circ$，内层的 \code{min} 把增量压到 $0.3^\circ$。若目标改为 $12.0^\circ$，外层的 \code{max} 把负增量限制在 $-0.3^\circ$，第一步到 $12.2^\circ$。若目标只差 $0.1^\circ$，两层运算都会保留原来的差值。这里的步长仅供演算，不能用作设备限位。
+
+主函数用固定读数演算，发现订阅者后把结果换成弧度，填入 \code{data} 并发布一次。A 收到目标，能说明动臂已经转到 $12.8^\circ$ 吗？请沿图~\ref{fig:04-01-flow} 上方的箭头找一找，还缺哪条消息。
+
 \paragraph{本节小结}
-一条状态消息可以供多个订阅者使用。按关节名找到位置，按接口约定换算单位，再比较同一来源的观测时间戳，才能说清显示的是哪一次读数。即便两次角度相同，也无法断定动臂在采样间隔内始终静止。
+同一份状态可供多个订阅者使用。按名称取值，按约定换算单位，再核对采样时刻。收到目标后，仍要用新的状态消息判断是否到位。
 
 \paragraph{思考}
-如果终端 B 一条消息也收不到，还能按刚才的办法判断观测是否更新吗？下一节我们保持发布端不动，只改订阅命令中的一个选项。
+同一话题上，一个窗口有读数，另一个一直在等。你会先查什么？

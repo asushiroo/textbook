@@ -12,7 +12,30 @@
 
 \subsection{实践：为什么一个窗口有读数，另一个没有}
 
-在终端 A、B 分别执行第 4.1.1 节第（1）步的环境设置，在终端 A 运行第（2）步每秒发布 5 次的命令。注意选用带 \texttt{-r 5} 的那一条。第 4.1 节最后的命令只发布一次，随后发布者就退出了。
+请关闭设备桥接程序，在开发机上新开两个 Bash 终端 A 和 B。两端都执行下面的设置，沿用上一节的本机练习话题。
+
+\begin{samepage}
+\begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
+source /opt/ros/jazzy/setup.bash
+export ROS_DOMAIN_ID=51
+export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+unset ROS_STATIC_PEERS
+T=/joule0_lab/state41
+M=sensor_msgs/msg/JointState
+\end{Verbatim}
+\end{samepage}
+
+两个终端现在使用相同的通信域、话题名和消息类型。只在 A 中执行下面的命令，让状态发布者每秒发送 5 次。
+
+\begin{samepage}
+\begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
+ros2 topic pub -r 5 --qos-reliability best_effort "$T" "$M" \
+  "{header: {stamp: {sec: 8, nanosec: 0}},
+    name: [arm_joint, boom_joint], position: [0.663225, 0.218166]}"
+\end{Verbatim}
+\end{samepage}
+
+这次先让 A 一直运行。每条消息里都带着同一个动臂读数，接下来只改变接收条件。
 
 \paragraph{（1）先确认原来的订阅仍能工作}
 在终端 B 执行下面的命令。我们把等待时间限制为 3 秒，便于在同一终端依次做两次试验。
@@ -150,10 +173,10 @@ ros2 topic pub --once -w 0 --keep-alive 60 \
 
 \begin{samepage}
 \begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
-M=/joule0_lab/mode42
-ros2 topic echo "$M" std_msgs/msg/String --once --timeout 3 \
+MODE=/joule0_lab/mode42
+ros2 topic echo "$MODE" std_msgs/msg/String --once --timeout 3 \
   --qos-reliability reliable --qos-durability volatile
-ros2 topic echo "$M" std_msgs/msg/String --once --timeout 3 \
+ros2 topic echo "$MODE" std_msgs/msg/String --once --timeout 3 \
   --qos-reliability reliable --qos-durability transient_local
 \end{Verbatim}
 \end{samepage}
@@ -173,7 +196,7 @@ ros2 topic echo "$M" std_msgs/msg/String --once --timeout 3 \
 
 自动方式（Automatic）由中间件维护存活状态。即使负责读取动臂角度的代码已经停止更新，中间件仍可能正常工作。按话题手动方式（Manual by Topic）则要求相应的发布者通过发布消息或调用 \texttt{assert\_liveliness()} 表明自己仍然存活。调用这个方法时无需发送一个角度值。
 
-这里的租期与第 2 章申请控制权时用到的控制租约含义不同。前者用于判断发布者是否存活，后者用于判断某个客户端是否有权控制设备。监测节点收到存活声明，不能据此认定指令发布节点仍持有控制权。
+存活声明说明发布者仍在工作。它是否有权控制设备，还要另查控制租约。
 
 \begin{example}[租期怎样匹配]
 一个发布者采用 Manual by Topic，提供的租期为 $1$ 秒。甲、乙两个订阅者都请求相同的存活方式，甲允许两次声明间隔最长为 $2$ 秒，乙只允许 $0.5$ 秒。若其余条件均满足，谁能与发布者匹配？
@@ -184,7 +207,7 @@ ros2 topic echo "$M" std_msgs/msg/String --once --timeout 3 \
 \end{solution}
 
 \paragraph{订阅端怎样记录变化}
-在第 3 章的状态监测节点中，角度消息由订阅回调处理。要记录存活状态，还可以在创建订阅时登记一个事件回调。下面摘录配套程序 \texttt{examples/chapter04/liveliness42.py} 中的写法。为便于观察，练习话题每次只传一个计数值。
+打开 \code{examples/chapter04/liveliness42.py}。为了分清消息和存活事件，程序只传一个计数值，另设回调记录存活状态的变化。
 
 \begin{samepage}
 \begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
@@ -196,7 +219,7 @@ def changed(event):
     log(f'alive={event.alive_count}  not_alive={event.not_alive_count}')
 
 node.create_subscription(
-    UInt32, topic, lambda msg: log(f'seq={msg.data}'), qos,
+    UInt32, topic, receive, qos,
     event_callbacks=SubscriptionEventCallbacks(liveliness=changed))
 \end{Verbatim}
 \end{samepage}
@@ -207,7 +230,7 @@ node.create_subscription(
 
 \subsection{实践：让发布者停发数据，再暂停存活声明}
 
-按第 4.1.1 节第（1）步设置本机通信，在两个终端进入第一册根目录 \code{book1-ros2-dev}。本实验使用 \texttt{std\_msgs/msg/UInt32}。先在终端 B 启动订阅者，再在终端 A 启动发布者。
+保持本节开头的本机通信设置，在两个终端进入第一册根目录 \code{book1-ros2-dev}。本实验使用 \texttt{std\_msgs/msg/UInt32}。先在终端 B 启动订阅者，再在终端 A 启动发布者。
 
 \begin{samepage}
 \begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
@@ -218,7 +241,7 @@ python3 examples/chapter04/liveliness42.py pub
 \end{Verbatim}
 \end{samepage}
 
-参数 \texttt{sub} 注册两个回调，分别记录消息和存活事件。参数 \texttt{pub} 启动定时器，每隔 $0.2$ 秒把计数值加 1。遮住表~\ref{tab:04-02-phases} 最后一列，预测何时会报告失联，再核对终端 B 的输出。
+参数 \texttt{sub} 登记消息回调和存活事件回调，另用定时器检查数据是否中断。参数 \texttt{pub} 启动定时器，每隔 $0.2$ 秒把计数值加 1。遮住表~\ref{tab:04-02-phases} 最后一列，预测何时会报告失联，再核对终端 B 的输出。
 
 \begin{table}[htbp]
 \centering
@@ -240,41 +263,56 @@ python3 examples/chapter04/liveliness42.py pub
 
 \begin{samepage}
 \begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
- 3.81 s  seq=14
- 4.01 s  seq=15
- 8.01 s  alive=0  not_alive=1
-10.21 s  alive=1  not_alive=0
-10.21 s  seq=46
+ 3.74 s  seq=14
+ 3.94 s  seq=15
+ 4.55 s  data timeout
+ 7.94 s  alive=0  not_alive=1
+10.14 s  alive=1  not_alive=0
+10.14 s  seq=46
 \end{Verbatim}
 \end{samepage}
 
-\paragraph{为什么隔了 4 秒才报告失联}
-从 $4.01$ 秒到 $8.01$ 秒，前 3 秒内发布者只声明存活，最后约 1 秒才是等待租期届满的时间。
+\paragraph{为什么有两次提示}
+第 15 个计数值到达后，过了 $4.55-3.94=0.61$ 秒，屏幕就提示数据超时。直到第 $7.94$ 秒，存活的发布者数才降为 0。前 3 秒内，发布者每隔 $0.2$ 秒还会声明一次存活。最后一次声明又维持了约 1 秒。第 46 个计数值出现时，两种状态都恢复了。
 
-\paragraph{怎样发现角度已停止更新}
-收到新的有效观测时，记下本机单调时钟读数，由定时器检查距上次更新过了多久。若练习设定的阈值为 $0.6$ 秒，超过 $4.61$ 秒后的首次检查就应提示数据超时。
+\paragraph{没有消息，谁来检查时间}
+如果把检查写在接收回调里，停发以后便没有机会执行它。看看订阅端的 \code{check} 函数，节点用另一个定时器每隔 $0.05$ 秒调用它。
+
+\begin{samepage}
+\begin{Verbatim}[fontsize=\small,frame=leftline,xleftmargin=1.5em]
+if last_rx is None or warned:
+    return
+if monotonic() - last_rx >= 0.6:
+    log('data timeout')
+    warned = True
+\end{Verbatim}
+\end{samepage}
+
+每收到一个计数值，\code{receive} 就用本机单调时钟更新 \code{last_rx}，把 \code{warned} 置为假。第一条数据到达后才开始计时。超过三个发送周期就提示一次，直到收到新值才重新计时。
+
+换成第 4.1 节的状态话题，若每秒收到 5 条消息，采样时刻却停在第 8 秒，以上程序会报警吗？要发现这种故障，只能在 \code{first} 或 \code{new} 时更新计时起点。
 
 \paragraph{换一个条件验证}
-把第 16～30 次计数时执行的 \texttt{pub.assert\_liveliness()} 暂时换成 \texttt{pass}，重新运行两个终端。记录从收到 \texttt{seq=15} 到报告失联的间隔，实验结束后恢复原行。
+重新启动终端 B 的订阅者。在终端 A 执行 \code{python3 examples/chapter04/liveliness42.py pub --silent}。这次第 16～30 次计数时也不声明存活。先记录两次提示的时刻，再与表~\ref{tab:04-02-interval} 比较。
 
 \begin{table}[htbp]
 \centering
-\caption{两次本机实验中，从最后一条数据到失联事件的间隔}
+\caption{两次本机实验中，订阅端记录的三个时刻}
 \label{tab:04-02-interval}
 \begin{tabular}{lrrr}
 \toprule
-第 16～30 次计数时的操作 & 收到计数值 15 / s & 收到失联事件 / s & 间隔 / s\\
+第 16～30 次的操作 & 末次数据 / s & 数据超时 / s & 失联事件 / s\\
 \midrule
-继续声明存活 & 4.01 & 8.01 & 4.00\\
-暂停声明存活 & 3.98 & 4.98 & 1.00\\
+继续声明存活 & 3.94 & 4.55 & 7.94\\
+暂停声明存活 & 4.00 & 4.65 & 5.00\\
 \bottomrule
 \end{tabular}
 \end{table}
 
-表~\ref{tab:04-02-interval} 中各行按本轮订阅端的时刻相减。两轮租期都是 1 秒，间隔之差恰好是 $15\times0.2=3$ 秒。回调调度可能使实测值略有波动。
+由表~\ref{tab:04-02-interval} 算得，从末次数据到失联分别用了 $4.00$ 秒和 $1.00$ 秒。相差的 $3$ 秒恰好是 $15$ 次存活声明所占的时间。
 
 \paragraph{本节小结}
-收不到第一条消息，先查端点匹配；后加入时读不到旧值，再查持久性与历史缓存。监测动臂状态时，分别检查发布者存活性和观测时间戳，重复观测不能刷新计时。
+收不到首条消息，先核对端点配置。错过历史值，再查持久性和缓存。即使发布者存活，也要单独检查观测时间。
 
 \paragraph{思考}
-连续两个 $12.5^\circ$ 可能对应两次采样，也可能来自重复发送。还要传哪些字段才能区分？下一节据此设计自定义消息。
+两次 $12.5^\circ$ 是重发还是重新采样？下一节我们给每次采样编个号。
