@@ -1,0 +1,340 @@
+% 第一册 / 第 3 章 / 3.4。图用 TikZ 直接排版，单节编译不依赖外部图片。
+\section{定时器、回调函数与并发冲突}
+\label{sec:03-04}
+
+在矿山沙盘旁调试 Joule~0 时，你看到监测界面每隔半秒刷新一次，动臂（大臂）的角度却始终是 $12.5^\circ$。这能说明动臂一直没动吗？先看订阅回调处理了多少条消息，再看定时回调有没有按时执行，最后核对角度来自哪一次观测。这三项检查都可以从一个很小的监测节点开始。
+
+\begin{introduction}[本节学习目标]
+  \item 设计订阅与定时显示分离的节点，用互斥锁保护同一帧的关节读数。
+  \item 用 ROS~2 命令行和定时器的调用信息，区分通信不匹配、回调延迟和重复观测。
+\end{introduction}
+
+\subsection{定时器的基本原理与使用}
+
+假设状态发布端每秒发送 5 条消息，而操作员只需每秒查看两次读数。若在接收一条消息后让订阅回调等待半秒，后续消息就得排队。我们可以把接收和显示分开。每收到一条消息就更新缓存，每隔半秒再从缓存取一次值。
+
+\textbf{定时器（Timer）}是节点用来产生周期性事件的对象。定时器到期时，对应的回调具备了执行条件。回调何时开始运行，还取决于执行器何时能为它分配线程。在节点的初始化方法中写入下面这行，就能注册一个周期为 0.5~s 的定时器。
+
+\begin{lstlisting}[style=terminal,language=Python]
+self.timer = self.create_timer(0.5, self.report)
+\end{lstlisting}
+
+第一个参数的单位是秒。第二个参数传入方法本身，留待定时器到期时调用。若写成 \code{self.report()}，Python 会立即调用该方法，再把返回值传给定时器。表~\ref{tab:03-04-timer} 列出了创建和管理定时器的常用方法。
+
+\begin{table}[htbp]
+\centering\small
+\caption{节点与定时器的常用方法}\label{tab:03-04-timer}
+\begin{tabularx}{\linewidth}{@{}L{.46\linewidth}Y@{}}
+\toprule
+方法 & 作用 \\
+\midrule
+\code{node.create_timer(period, callback)} & 按指定周期注册回调，默认从创建时开始计时。\\
+\code{timer.cancel()} & 取消后续触发，保留定时器对象。\\
+\code{timer.reset()} & 从调用时刻重新计时，也可启动已取消的定时器。\\
+\code{timer.is_canceled()} & 定时器已取消时返回 \code{True}。\\
+\code{node.destroy_timer(timer)} & 销毁定时器并释放相关资源。\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\keypoint{何时开始显示？}
+如果希望收到第一条有效消息后才开始计时，在 \href{https://github.com/ros2/rclpy/blob/lyrical/rclpy/rclpy/node.py#L2259-L2296}{ROS~2 Lyrical} 中可以给 \code{create_timer} 加上 \code{autostart=False}，并在首条有效消息到达时调用一次 \code{reset()}。若每隔 0.2~s 收到一条消息就重置一次，周期为 0.5~s 的定时器便一直等不到到期。遇到这种情况，先查 \code{reset()} 的调用位置。
+
+\smallskip
+\noindent{\small\textcolor{structurecolor}{\textbf{毕业要求对应关系}}\quad 节点与缓存设计对应指标点 3（设计/开发解决方案），调试与验证对应指标点 5（使用现代工具）。}
+
+
+\ifdefined\ReviewMode\ifdefstring{\ReviewMode}{section}{\clearpage}{}\fi
+
+\subsection{回调函数与事件驱动机制}
+
+消息可读或定时器到期时，执行器会调度预先注册的函数。这种由事件触发的函数称为\textbf{回调函数（Callback）}。我们先用文本代替角度。将代码清单~\ref{lst:03-04-monitor} 保存为 \code{status_demo.py}。
+
+\begingroup
+\renewcommand{\lstlistingname}{代码清单}
+\renewcommand{\thelstlisting}{\thechapter-\arabic{lstlisting}}
+\begin{lstlisting}[style=bookcode,language=Python,basicstyle=\linespread{1.05}\footnotesize\ttfamily,captionpos=t,caption={订阅状态并定时显示的监测节点},label={lst:03-04-monitor}]
+import rclpy
+from rclpy.node import Node
+from std_msgs.msg import String
+
+class Monitor(Node):
+    def __init__(self):
+        super().__init__('status_demo')
+        self.latest = 'waiting'
+        self.count = 0
+        self.sub = self.create_subscription(
+            String, '/lab/status', self.on_state, 10)
+        self.timer = self.create_timer(0.5, self.report)
+
+    def on_state(self, msg):
+        self.latest = msg.data
+        self.count += 1
+
+    def report(self):
+        self.get_logger().info(f'count={self.count}  state={self.latest}')
+
+rclpy.init()
+node = Monitor()
+try:
+    rclpy.spin(node)
+except KeyboardInterrupt:
+    pass
+finally:
+    node.destroy_node()
+    rclpy.try_shutdown()
+\end{lstlisting}
+\endgroup
+
+\keypoint{导入与初始化。}
+第 1 至 3 行导入客户端库、节点基类和字符串消息类型。第 6 至 12 行先将文本设为 \code{waiting}、计数清零，再注册订阅和定时器。\code{/lab/status} 是自定义话题名，无需创建同名目录。
+
+\keypoint{两种回调。}
+\code{on_state} 每处理一条消息就更新文本，计数加一。\code{report} 只读这两个值。创建订阅时，第 4 个参数传入整数 10，表示采用 Keep Last、深度为 10，可靠性默认为 Reliable。深度限制缓存容量，不决定刷新频率。
+
+\keypoint{程序入口。}
+\code{rclpy.init()} 初始化环境，\code{rclpy.spin(node)} 调度回调，退出时由 \code{finally} 清理资源。若首次显示后只收到一条 \code{ready}，略去日志前缀，输出示例如下。
+
+\begin{lstlisting}[style=outputbox,language={}]
+count=0  state=waiting
+count=1  state=ready
+count=1  state=ready
+\end{lstlisting}
+后两行之间，订阅回调没有处理新消息。若再处理一条 \code{ready}，文本不变，计数会变为 2。
+
+
+\ifdefined\ReviewMode\ifdefstring{\ReviewMode}{section}{\clearpage}{}\fi
+
+\subsection{执行器调度与定时回调延迟}
+
+在本例中，\code{rclpy.spin(node)} 默认使用\href{https://github.com/ros2/rclpy/blob/lyrical/rclpy/rclpy/__init__.py#L130-L135}{单线程执行器}。假如 \code{report} 等待文件写入，消息即使已经可读，\code{on_state} 也要等它返回。两个回调都没有指定回调组，因而同属节点默认的互斥回调组。即使改用多线程执行器，这两个回调仍须串行运行。
+
+\begin{figure}[htbp]
+\centering
+\resizebox{.96\linewidth}{!}{%
+\begin{tikzpicture}[x=1cm,y=1cm,font=\small]
+  \foreach \x/\t/\event in {0/0/首次到期,2/0.2/消息可读,5/0.5/再次到期,8/0.8/长回调返回}{
+    \draw[structurecolor!42,densely dashed] (\x,-.4)--(\x,2.68);
+    \node[structurecolor,align=center,font=\footnotesize] at (\x,3.07) {\event\\$\t$~s};
+  }
+  \node[left,structurecolor] at (-.2,2.08){及时返回};
+  \node[left,structurecolor] at (-.2,0){长时间占用};
+  \foreach \y in {2.08,0}{
+    \draw[->,structurecolor!65] (-.08,\y)--(12.15,\y) node[right,structurecolor]{时间};
+  }
+  \foreach \x/\y in {0/2.08,5/2.08,8/0}{
+    \filldraw[draw=main,fill=main!8,rounded corners=1.4pt] (\x,\y-.32) rectangle (\x+1.75,\y+.32);
+    \node[main] at (\x+.875,\y){定时回调};
+  }
+  \foreach \x/\y in {2/2.08,9.75/0}{
+    \filldraw[draw=structurecolor,fill=structurecolor!8,rounded corners=1.4pt] (\x,\y-.32) rectangle (\x+1.75,\y+.32);
+    \node[structurecolor] at (\x+.875,\y){订阅回调};
+  }
+  \filldraw[draw=second,fill=second!8,rounded corners=1.4pt] (0,-.32) rectangle (8,.32);
+  \node[second] at (4,0){定时回调占用线程};
+  \draw[second,semithick,<->] (5,.93)--(8,.93) node[midway,above=1pt,font=\footnotesize] {推迟 $0.3$~s};
+  \draw[structurecolor!50,densely dashed] (2,-.35)--(2,-1.03) (9.75,-.35)--(9.75,-1.03);
+  \draw[structurecolor,semithick,<->] (2,-.87)--(9.75,-.87) node[midway,fill=white,inner sep=2pt]{订阅回调等待执行};
+\end{tikzpicture}%
+}
+\caption{单线程执行器中，定时回调的耗时如何影响后续调度}
+\label{fig:03-04-delay}
+\end{figure}
+
+\keypoint{例题}\quad
+图~\ref{fig:03-04-delay} 中，消息在 0.2~s 时可读，定时器在 0.5~s 时再次到期。若第一次定时回调占用线程 0.8~s，后续两个回调至少各要等多久？
+
+\textbf{解}\quad 到线程空闲时，订阅回调已等了 0.6~s，下一次定时回调已推迟 0.3~s。图中下半部分给出定时回调先执行的一种顺序，因此这次显示的仍是旧计数。多个回调同时就绪时，不能只凭就绪时间推断执行次序。
+
+\keypoint{怎样量出这段延迟？}
+在脚本目录执行 \code{cp status_demo.py status_timer.py}，只修改副本。在文件开头添加下面两行，在构造方法中紧接 \code{self.count = 0} 添加同级语句 \code{self.pause_once = False}，再用代码清单~\ref{lst:03-04-delay} 替换类内的 \code{report} 方法。保留参数的 \code{TimerInfo} 类型标注，执行器据此传入定时器调用信息。
+\begin{lstlisting}[style=terminal,language=Python]
+from time import sleep
+from rclpy.timer import TimerInfo
+\end{lstlisting}
+\begingroup
+\renewcommand{\lstlistingname}{代码清单}
+\renewcommand{\thelstlisting}{\thechapter-\arabic{lstlisting}}
+\begin{lstlisting}[style=bookcode,language=Python,basicstyle=\linespread{1.05}\footnotesize\ttfamily,captionpos=t,caption={记录定时偏差并模拟一次阻塞},label={lst:03-04-delay}]
+    def report(self, info: TimerInfo):
+        dt = info.actual_call_time - info.expected_call_time
+        late_ms = dt.nanoseconds / 1e6
+        self.get_logger().info(f'count={self.count}  late_ms={late_ms:.1f}')
+        if self.pause_once:
+            self.pause_once = False
+            sleep(0.8)
+\end{lstlisting}
+\endgroup
+
+\code{late_ms} 是\href{https://github.com/ros2/rcl/blob/lyrical/rcl/src/rcl/timer.c#L260-L292}{定时器实际调用时刻相对预期时刻的偏差}，单位为毫秒。若将初始化时的开关改为 \code{True}，第一次回调会先输出，再等待 0.8~s。要观察这次等待的影响，应看\textbf{下一行}的偏差。测量回调自身的耗时则要在入口和返回前分别读取 \code{time.monotonic_ns()}，用两次读数之差估计。
+
+
+\ifdefined\ReviewMode\ifdefstring{\ReviewMode}{section}{\clearpage}{}\fi
+
+\subsection{并发读写与 RobotState 同帧校验}
+
+多线程执行器调度两个不同互斥回调组中的订阅和显示任务时，显示程序可能读到更新了一半的列表。读写顺序一变，结果的正确性就可能改变，这种现象称为\textbf{竞态条件}。
+
+按动臂、斗杆（小臂）的顺序，观测 A 为 $(12.5^\circ,38.0^\circ)$，观测 B 为 $(13.0^\circ,39.0^\circ)$。如图~\ref{fig:03-04-pair} 所示，若刚写完动臂角就读取列表，会读到 $(13.0^\circ,38.0^\circ)$。这对数值既不属于 A，也不属于 B。
+
+\begin{figure}[htbp]
+\centering
+\resizebox{.96\linewidth}{!}{%
+% 同一写入次序，两种互斥策略。图中角度单位为度。
+\begin{tikzpicture}[x=1cm,y=1cm,font=\small]
+  \foreach \dx/\titletext in {0/未加锁,7.9/读写共用一把锁}{
+    \begin{scope}[shift={(\dx,0)}]
+      \node[font=\small\bfseries,text=structurecolor] at (3.6,3.53) {\titletext};
+      \draw[structurecolor!38] (.06,3.16)--(7.18,3.16);
+      \draw[->,structurecolor!55] (.36,2.95)--(.36,.03);
+      \foreach \y in {2.63,1.83,1.03,.23}
+        \fill[structurecolor] (.36,\y) circle (1.6pt);
+      \node[anchor=west] at (.63,2.63) {写入动臂 $13.0^\circ$};
+      \node[anchor=west] at (.63,1.03) {写入斗杆 $39.0^\circ$};
+    \end{scope}
+  }
+  \draw[structurecolor!20] (7.56,3.65)--(7.56,-.06);
+  \fill[second!10] (.65,1.51) rectangle (7.13,2.15);
+  \node[anchor=west,second] at (.68,1.83) {读取 $(13.0^\circ,38.0^\circ)$，混合了两帧};
+  \node[anchor=west] at (.63,.23) {列表更新完毕，先前的读数仍有误};
+  \node[anchor=west,second] at (8.53,1.83) {读操作等待同一把锁};
+  \node[anchor=east,main] at (15.03,2.63) {已持锁};
+  \node[anchor=east,main] at (15.03,1.03) {释放锁};
+  \fill[main!10] (8.55,-.09) rectangle (15.03,.55);
+  \node[anchor=west,main] at (8.56,.23) {读取 $(13.0^\circ,39.0^\circ)$，得到完整的 B};
+\end{tikzpicture}%
+}
+\caption{两种读写顺序的比较，时间从上向下推进}
+\label{fig:03-04-pair}
+\end{figure}
+
+\keypoint{先认清消息来自哪台设备。}
+设备绑定后，\code{jlrobot-ros2} 项目中的 \code{Binding.ros_session(device_uid)} 查询并核验会话。本例把返回对象中的三个非空标识按 \code{(robot_id, binding_id, session_id)} 的顺序组成元组，保存到 \code{self.session}。只读监测无需申请控制租约。
+
+代码清单~\ref{lst:03-04-frame} 是设备监测类的方法片段，独立于前面的字符串节点。假设已导入 \code{math} 和 \code{threading}，并在初始化时设置 \code{self.lock = threading.Lock()} 和 \code{self.frame = None}。
+
+\begingroup
+\renewcommand{\lstlistingname}{代码清单}
+\renewcommand{\thelstlisting}{\thechapter-\arabic{lstlisting}}
+\begin{lstlisting}[style=bookcode,language=Python,basicstyle=\linespread{1.05}\footnotesize\ttfamily,captionpos=t,caption={从同一条状态消息提取角度并更新缓存},label={lst:03-04-frame}]
+    def on_state(self, msg):
+        s = msg.session
+        sid = (s.robot_id, s.binding_id, s.session_id)
+        t = msg.source_monotonic_ns
+        if t <= 0 or not msg.is_calibrated or len(msg.keys) != len(msg.values):
+            return
+        data = dict(zip(msg.keys, msg.values))
+        boom, arm = data.get('boom.angle_deg'), data.get('arm.angle_deg')
+        if len(data) != len(msg.keys) or boom is None or arm is None:
+            return
+        if not (math.isfinite(boom) and math.isfinite(arm)):
+            return
+        with self.lock:
+            if sid == self.session and (self.frame is None or t > self.frame[1]):
+                self.frame = (sid, t, boom, arm)
+
+    def read_frame(self):
+        with self.lock:
+            return self.frame
+\end{lstlisting}
+\endgroup
+
+先在锁外校验标定、键名和数值。时间戳为 0 表示尚无观测。进入临界区后，再核对会话并比较时间戳。只有时间戳递增才替换缓存，避免旧消息覆盖新帧。读写双方都使用同一把锁，读者就不会拿到跨帧组合。切换会话时也要在同一把锁内更新 \code{self.session} 并清空缓存。
+
+
+\ifdefined\ReviewMode\ifdefstring{\ReviewMode}{section}{\clearpage}{}\fi
+
+\subsection{课堂练习　排查显示未更新的原因}
+
+\lab 在同一台计算机上做两组对照。第一组只改变服务质量策略（QoS）中的发布端可靠性，观察计数。第二组只改变定时回调是否等待，观察调用偏差。全程使用标准消息 \code{std_msgs/msg/String}，无需连接挖掘机或安装设备接口包。
+
+\keypoint{1．准备两个终端。}
+在保存两个脚本的目录中打开 Bash 终端 A 和 B。以 ROS~2 Lyrical 和 Fast DDS 为例，两端分别执行以下命令。若 51 已被占用，统一换用一个空闲的通信域。
+\begin{lstlisting}[style=terminal,language=bash]
+source /opt/ros/lyrical/setup.bash
+export ROS_DOMAIN_ID=51
+export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+unset ROS_STATIC_PEERS
+\end{lstlisting}
+这些设置将自动发现范围限制在本机，并清除静态对端。在 A 运行 \code{python3 status_demo.py}。看到 \code{count=0} 后，在 B 查看端点。
+\begin{lstlisting}[style=terminal,language=bash]
+ros2 topic info -v /lab/status
+\end{lstlisting}
+找到节点 \code{status_demo} 的订阅端，核对消息类型及 \code{Reliability} 字段。此时应只有这一个监测节点，且没有其他发布端向该话题发送消息。
+
+\keypoint{2．只改变发布端的可靠性。}
+订阅端请求 Reliable。先在 B 中以 Best Effort 每秒发布 5 条消息，观察 A 连续几次显示的计数。
+\begin{lstlisting}[style=terminal,language=bash]
+ros2 topic pub -r 5 --qos-reliability best_effort \
+  /lab/status std_msgs/msg/String "{data: ready}"
+\end{lstlisting}
+A 仍然按时显示，计数却保持为 0。说明定时回调能运行，但订阅端的\href{https://github.com/ros2/rmw_dds_common/blob/lyrical/rmw_dds_common/src/qos.cpp#L104-L116}{可靠性要求}高于这个发布端所提供的能力。在 B 按 \code{Ctrl+C}，保持 A 运行，改用下面的命令。
+\begin{lstlisting}[style=terminal,language=bash]
+ros2 topic pub -r 5 --qos-reliability reliable \
+  /lab/status std_msgs/msg/String "{data: ready}"
+\end{lstlisting}
+双方匹配后，A 的计数开始增加。等收发稳定，再记录连续 6 行的计数，比较相邻两行的差。例如，若读到下面这 6 个数，能否判断订阅回调每秒大约执行几次？
+\begin{lstlisting}[style=outputbox,language={}]
+count=3    count=5    count=8    count=10    count=13    count=15
+\end{lstlisting}
+上面只摘录了各行中的计数字段。观察结束后，先在 B、再在 A 按 \code{Ctrl+C}。
+
+\keypoint{3．只改变定时回调的耗时。}
+保持 B 停止发布。确认 \code{status_timer.py} 的初始化开关为 \code{False}，在 A 运行以下命令，记录前 6 行的 \code{late_ms}，按 \code{Ctrl+C} 退出。
+\begin{lstlisting}[style=terminal,language=bash]
+python3 status_timer.py
+\end{lstlisting}
+只把初始化方法中的 \code{self.pause_once} 改为 \code{True}，保留 \code{report} 中将开关复位的语句。重新运行，比较两次的第二行，再看后面几行是否回到平时的范围。此时没有发布者，计数保持为 0 是预期现象。
+
+
+\ifdefined\ReviewMode\ifdefstring{\ReviewMode}{section}{\clearpage}{}\fi
+
+\keypoint{怎样判断结果？}
+表~\ref{tab:03-04-result} 给出判断依据。每秒 5 条消息对应每半秒平均 2.5 条，所以相邻计数差通常为 2 或 3。示例中五个间隔内共处理了 12 条消息。若每次刷新间隔都为 0.5~s，则订阅回调平均每秒执行 4.8 次。虚拟机调度会引入波动，单个间隔不宜作为合格与否的唯一依据。
+
+\begin{table}[htbp]
+\centering\small
+\caption{离线对照练习的观察量与预期结果}\label{tab:03-04-result}
+\begin{tabularx}{\linewidth}{@{}L{.23\linewidth}L{.25\linewidth}Y@{}}
+\toprule
+试验条件 & 观察量 & 怎样解释 \\
+\midrule
+Best Effort 发布 & 连续多行 \code{count=0} & 定时输出仍在继续，订阅端要求 Reliable，双方无法匹配。\\
+Reliable 发布 & 稳定后相邻计数差通常为 2 或 3 & 计数持续增长，说明订阅回调正在处理新消息。\\
+首次回调等待 0.8~s & 第二行的 \code{late_ms} 与未等待时相比明显增大 & 周期为 0.5~s，理想情况下下一次调用约晚 300~ms。该值用于比较，不能当作固定阈值。\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[htbp]
+\centering\small
+\caption{监测节点的常见问题与排查方法}\label{tab:03-04-fault}
+\begin{tabularx}{\linewidth}{@{}L{.32\linewidth}Y@{}}
+\toprule
+现象 & 优先检查的项目 \\
+\midrule
+定时输出完全消失 & 确认已进入 \code{spin}，检查定时器是否被取消、反复重置，或线程被长时间占用。\\
+改用 Reliable 后计数仍为 0 & 核对两端域号、话题名和消息类型，再用 \code{ros2 topic info -v /lab/status} 检查端点。\\
+看不到 \code{late_ms} & 核对文件名、\code{TimerInfo} 的导入与形参标注，确认替换的是类内原有的 \code{report} 方法。\\
+收到状态消息，角度不变 & 核对 \code{source_monotonic_ns} 是否推进。重复观测不能证明关节静止。\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{boundarybox}[迁移到 Joule~0 前的只读核验]
+\chkbox\ 核对设备、绑定与会话标识，确认状态话题、消息类型、单位和标定状态。\\
+\chkbox\ 核对实际端点的服务质量策略。项目在 \code{latest_data_qos()} 中为状态话题 \code{/jlrobot/lan/robot/state} 设置 Best Effort、Keep Last 1、Volatile。仅把示例节点的深度改为 1 仍会请求 Reliable。\\
+\chkbox\ 只在通过校验的观测时间戳递增时，更新本机记录的新帧到达时刻。超时应标记过期。两台机器的单调时钟起点不同，不可直接相减。现场不运行阻塞试验，不发送运动指令。
+\end{boundarybox}
+
+\keypoint{本节小结}\quad 计数说明订阅回调处理了多少条消息，定时偏差反映调用是否及时，观测时间戳帮助判断数据是否更新。锁可以保证读到完整的一帧，却不能保证它足够新鲜。
+
+\keypoint{思考与练习}\quad
+（1）把显示周期改为 1~s，稳定接收 5~Hz 的消息，相邻计数差约为多少？
+（2）同一会话内，原始时间戳依次为 100、100、120，其余校验均通过，空缓存更新几次？
+
+\textbf{参考答案}\quad （1）约为 5。（2）更新两次，第二条消息与第一条对应同一次观测。
+
+\keypoint{AI+X 拓展}\quad
+假设图像识别耗时偶尔超过刷新周期，怎样判断界面显示的是新结果还是上一帧的识别结果？请设计一条同时记录原始帧标识、推理耗时和定时偏差的日志，说明各字段能排除哪一种误判。
