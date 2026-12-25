@@ -1,0 +1,38 @@
+% 教材代码框样式提案 v1.0。放在 book-style.tex 末尾加载。
+% 仅作用于下面三种样式，不修改全局 lstset 或现有代码块。
+% 依赖 ElegantBook 的 tcolorbox、listings 和共享样式 bookcode。
+\tcbset{
+  joule code panel/.style={
+    enhanced,breakable,
+    colframe=structurecolor!65!white, colback=structurecolor!3!white,
+    colbacktitle=structurecolor!11!white, coltitle=structurecolor!90!black,
+    fonttitle=\small\bfseries,
+    arc=2pt,boxrule=.55pt,titlerule=.4pt,
+    boxsep=0pt,left=9pt,right=9pt,top=6pt,bottom=6pt,
+    toptitle=3pt,bottomtitle=3pt,before skip=8pt,after skip=8pt
+  }
+}
+
+% 外框由 tcolorbox 绘制，关闭 listings 自带的第二层边框和底色。
+\lstdefinestyle{joulePanelBase}{
+  style=bookcode,frame=none,backgroundcolor={},numbers=none,
+  basicstyle=\small\ttfamily\color{structurecolor!65!black},
+  identifierstyle=\color{structurecolor!65!black},
+  keywordstyle=\bfseries\color{third!75!black},
+  stringstyle=\color{third!88!black},commentstyle=\color{structurecolor!75},
+  emphstyle=\color{structurecolor},showstringspaces=false,
+  aboveskip=0pt,belowskip=0pt,xleftmargin=0pt,xrightmargin=0pt,
+  framexleftmargin=0pt,breaklines=true,keepspaces=true
+}
+
+% 用法见 demo/main.tex。命令与输出不编号，源码每段从 1 开始。
+\newtcolorbox{BookPanel}[2]{
+  joule code panel,title={#1\hfill{\normalfont\small\ttfamily #2}}
+}
+\lstdefinestyle{bookCommand}{style=joulePanelBase,language=bash}
+\lstdefinestyle{bookOutput}{style=joulePanelBase,language={}}
+\lstdefinestyle{bookSource}{
+  style=joulePanelBase,language=Python,emph={math},emphstyle=\color{structurecolor},numbers=left,
+  firstnumber=1,stepnumber=1,xleftmargin=2.2em,
+  numberstyle=\scriptsize\ttfamily\color{structurecolor!55},numbersep=11pt
+}

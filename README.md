@@ -13,9 +13,9 @@ text_book_cumt/
 ├── AGENTS.md                       # Agent 与协作者统一编写规范
 ├── README.md                       # 项目总览与参考资料配置指南（本文件）
 ├── Joule0_ROS2_教材目录_V4.md       # 三册 24 章总纲（V4.0）
-├── common/latex/                   # 三册共享 ElegantBook 4.7 模板与样式
+├── common/latex/                   # 三册共享 ElegantBook 4.7 模板、代码框（codebox.tex）与新章样板（templates/）
 ├── scripts/build.py                # 节 / 章 / 册三级弹性编译工具
-├── context/                        # 三册共享私有知识库（Joule 0 参数、术语、图片台账、写作风格库）
+├── context/                        # 三册共享私有知识库（硬件参数、术语、写作风格、统一模板规范）
 ├── ref/                            # 本地参考书目录（大文件不入 Git，需按下方清单自行放入）
 ├── book1-ros2-dev/                 # 第一册：《ROS 2 机器人应用开发：基于 Joule 0 的项目制实践》
 ├── book2-autonomous-ops/           # 第二册：《智能机器人与无人系统：基于规则的 Joule 0 自主作业》
@@ -103,7 +103,14 @@ python3 scripts/build.py book1 --clean
 
 ---
 
-## 四、多人 Git 协作规范
+## 四、统一模板与多人写作起步（防止分工格式漂移）
+
+为保证三册教材不同协作者产出的版式完全一致，全库采用**双基准统一模板**（详规见 [context/template_style_guide.md](context/template_style_guide.md)）：
+- **代码框样式**：统一使用 `common/latex/codebox.tex` 提供的 `BookPanel`（已在 `book-style.tex` 末尾自动加载，章节无需重复引入），命令用 `style=bookCommand`、输出用 `style=bookOutput`、源码用 `style=bookSource`（非 Python 语言加 `language=YAML/Xacro/C++`）。
+- **其余模板（以第一册第 5 章为基准）**：章首统一 `scenariobox` + 4 条双栏 `introduction` + `chaptermaptable`；实践末节统一 `safetychecktable` 与 `evalrubrictable`；排查矩阵用 `troubleshoottable`；章末 `outro.tex` 统一 `\chapterfaq` + `chapterproblems` + `answerhints`。
+- **新章 / 新节快速起步**：直接复制 `common/latex/templates/` 下的 `chapter.tex.tpl`、`section.tex.tpl`、`practice_section.tex.tpl`、`outro.tex.tpl` 到目标章节目录并去掉 `.tpl` 后缀即可编译。
+
+## 五、多人 Git 协作规范
 
 1. **每日先拉取**：每日开始编写前从远端拉取最新更新；使用 Agent 编写时，Agent 会在本机 `.local/pull_log.md`（不入 Git）维护拉取日志并在当日未拉取时提醒确认。
 2. **推荐按章开分支**：多人并行时建议从 `main` 切出特性分支（如 `feat/book1-ch03`），三级编译通过后通过 Pull Request 合并。
