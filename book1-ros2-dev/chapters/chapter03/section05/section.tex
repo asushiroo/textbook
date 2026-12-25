@@ -1,0 +1,293 @@
+% 示例依据：桑欣《ROS 2 机器人开发：从入门到实践》配套 chapt10 的 learn_executor_py 与 learn_executor_cpp。
+\section{执行器（SingleThreaded / MultiThreaded）与回调组设计}
+\label{sec:03-05}
+
+一个节点每秒发布一条字符串，同时提供两整数求和服务。为了让等待过程看得清楚，我们让服务回调在返回结果前休眠 10 秒。客户端等待答案时，订阅者还能每秒收到一条字符串吗？
+
+本节采用桑欣《ROS 2 机器人开发：从入门到实践》第 10 章配套的 \code{learn_executor} 示例。保留原例的定时器、字符串话题和加法服务，在同一个 Python 程序里切换线程数和回调组。整个实验只需一台运行 ROS 2 的计算机。
+
+\subsection{从一次服务调用观察定时器}
+
+如果已经构建并加载参考示例的 \code{learn_executor_py} 功能包，可以先运行下面的命令。没有安装这个包时，可直接使用本节稍后给出的独立脚本，以 D 组配置复现实验。两种启动方式任选其一。
+
+\begin{BookPanel}{终端 A\quad 启动配套示例}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 run learn_executor_py learn_executor
+\end{lstlisting}
+\end{BookPanel}
+节点启动后，定时器每秒触发一次发布操作。终端 A 的日志来自节点内部，我们还要在另一个终端从订阅端检查消息。
+
+\begin{BookPanel}{终端 B\quad 观察连续发布的字符串}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic echo /string_topic std_msgs/msg/String
+\end{lstlisting}
+\end{BookPanel}
+注意每条消息的 \code{data} 字段。原例在这里报告线程信息。先等到连续出现三条消息，再在终端 C 发出一次服务请求。
+
+\begin{BookPanel}{终端 C\quad 请求计算两数之和}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 service call /add_two_ints example_interfaces/srv/AddTwoInts \
+  "{a: 7, b: 5}"
+\end{lstlisting}
+\end{BookPanel}
+请求中有两个整数，响应中只有一个和。等到 C 打印结果，再回看这段时间内 A 的日志和 B 的消息。
+
+\begin{BookPanel}{预期输出\quad 服务响应摘录}{AddTwoInts}
+\begin{lstlisting}[style=bookOutput]
+response:
+example_interfaces.srv.AddTwoInts_Response(sum=12)
+\end{lstlisting}
+\end{BookPanel}
+\code{sum=12} 只能说明求和结果正确。要回答开头的问题，还要找出服务开始与结束之间是否有定时回调进入。客户端的等待时间包括服务发现和通信开销，不能直接当作服务回调耗时。
+
+\subsection{回调何时可以开始执行}
+
+定时器到期时，回调具备了执行条件。这一刻，如果唯一的工作线程正停在服务回调的 \code{sleep} 中，定时回调就得等。休眠期间处理器可以运行其他线程，原来的线程却还没有从服务回调中返回。
+
+\begin{definition}{执行器}{03-05-executor}
+执行器（Executor）等待订阅、定时器、服务等对象产生就绪工作，并在满足执行条件时调度相应的回调。\code{SingleThreadedExecutor} 在调用 \code{spin} 的线程中执行回调，\code{MultiThreadedExecutor} 使用工作线程池执行回调。
+\end{definition}
+
+即使有两个空闲的工作线程，两个回调也未必能同时进入。我们还要检查创建定时器和服务时分别传入了哪个组对象。
+
+\begin{definition}{回调组}{03-05-group}
+回调组（Callback Group）用于约束回调能否重叠执行。互斥组（\code{MutuallyExclusiveCallbackGroup}）在同一时刻只允许本组的一个回调执行。可重入组（\code{ReentrantCallbackGroup}）允许本组多个回调重叠执行，也允许同一回调的不同调用重叠。
+\end{definition}
+
+在 \code{rclpy} 中，每个节点都有自己的默认互斥组。若定时器和服务都没有指定 \code{callback_group}，它们就进入同一个默认组。即使线程池中还有空闲线程，服务返回前，定时回调也拿不到这个组的执行许可。
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x=.86cm,y=1cm,font=\small]
+\foreach \y/\name in {0/同一互斥组,-1.65/不同互斥组}{
+  \node[anchor=east] at (-.25,\y) {\name};
+  \filldraw[draw=structurecolor,fill=structurecolor!8] (.25,\y+.12) rectangle (10.25,\y+.59);
+  \node at (5.25,\y+.355) {服务回调等待 10 秒};
+  \draw[-{Stealth}] (-.15,\y)--(11.65,\y);
+  \foreach \x in {0,2,4,6,8,10} {
+    \draw (\x,\y)--++(0,-.08) node[below,font=\scriptsize]{\x};
+  }
+  \node[below,font=\scriptsize] at (11.35,\y) {秒};
+}
+\foreach \x in {0,10.25,11} \fill[main] (\x,0) circle (2.1pt);
+\foreach \x in {0,...,11} \fill[main] (\x,-1.65) circle (2.1pt);
+\node[font=\footnotesize] at (5,-2.58) {\textcolor{main}{$\bullet$}\enspace 圆点表示定时回调开始执行，横条表示服务回调占用线程的区间};
+\end{tikzpicture}
+\caption{双线程执行器中两种分组方式的可能时序}
+\label{fig:03-05-timeline}
+\end{figure}
+
+以下时序和例题采用便于手算的假设值。图~\ref{fig:03-05-timeline} 假设服务在第 0.25 秒进入并在第 10.25 秒返回。上图中，第 1 秒到期的定时器一直等到服务释放互斥组。下图中，另一个线程可以在服务等待期间执行定时回调。圆点标出的是一种可能的调度结果，不能据此保证每次都准点执行。
+
+\begin{example}[间隔与延迟有什么区别]
+上图中，前一次定时回调在第 0 秒进入，后一次在第 10.25 秒进入。若后一次原定第 1 秒执行，启动间隔和相对该到期时刻的延迟各是多少？
+\end{example}
+\begin{solution}
+启动间隔取两次实际进入时刻之差，为 $10.25-0=10.25$ 秒。延迟从原定到期时刻算起，为 $10.25-1=9.25$ 秒。记录相邻回调的启动间隔时，不能把它直接写成调度延迟。
+\end{solution}
+
+\subsection{用四组配置分离线程和分组的影响}
+
+参考示例的 Python 版把服务放在可重入组里，C++ 版把服务放在独立的互斥组里。两种写法都把服务和定时器分开了。为了只考察分组方式，我们在同一份 Python 脚本里实现这两种安排，并加入两个对照组。
+
+\begin{table}[htbp]
+\centering
+\caption{定时发布与加法服务的调度对照}
+\label{tab:03-05-modes}
+\begin{tabularx}{\linewidth}{C{.08\linewidth}L{.16\linewidth}L{.29\linewidth}Y}
+\toprule
+组别 & 执行线程 & 服务所属回调组 & 服务等待时的定时回调\\
+\midrule
+A & 单线程 & 独立互斥组 & 等待唯一的线程返回\\
+B & 双线程 & 与定时器共用默认互斥组 & 等待组内的服务回调返回\\
+C & 双线程 & 独立互斥组 & 允许另一线程执行\\
+D & 双线程 & 独立可重入组 & 允许另一线程执行\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+先比较 A 和 C，只改变线程数。再比较 B 和 C，只改变两个回调是否共用同一个互斥组。C 和 D 在只有一次服务调用时可能完全一样，稍后再用两个请求区分它们。
+
+将下面三段代码按顺序写入同一个文件 \code{executor_lab.py}。第一段准备节点、发布者和定时器。程序使用同一进程的单调时钟，所有日志都从节点创建时开始计时。
+
+\begin{BookPanel}{Python\quad 建立节点并选择服务回调组}{executor\_lab.py}
+\begin{lstlisting}[style=bookSource]
+import sys
+import time
+from threading import get_ident
+
+import rclpy
+from example_interfaces.srv import AddTwoInts
+from rclpy.callback_groups import (
+    MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup)
+from rclpy.executors import (
+    MultiThreadedExecutor, SingleThreadedExecutor,
+    ExternalShutdownException)
+from rclpy.node import Node
+from std_msgs.msg import String
+
+class Lab(Node):
+    def __init__(self, mode):
+        super().__init__('learn_executor')
+        self.start = time.monotonic()
+        self.pub = self.create_publisher(String, 'string_topic', 10)
+        self.timer = self.create_timer(1.0, self.tick)
+        if mode == 'B':
+            self.group = self.default_callback_group
+        elif mode == 'D':
+            self.group = ReentrantCallbackGroup()
+        else:
+            self.group = MutuallyExclusiveCallbackGroup()
+        self.srv = self.create_service(
+            AddTwoInts, 'add_two_ints', self.add,
+            callback_group=self.group)
+\end{lstlisting}
+\end{BookPanel}
+定时器始终使用节点的默认互斥组。B 取回已有的组对象，A 和 C 则各自新建一个互斥组。两个对象即便类型相同，也不会共享同一份执行许可。D 允许不同请求同时进入服务回调。将组保存在实例属性中，可让它在节点运行期间一直存在。
+
+\begin{BookPanel}{Python\quad 记录定时发布和服务的起止时刻}{executor\_lab.py}
+\begin{lstlisting}[style=bookSource]
+    def mark(self, event):
+        elapsed = time.monotonic() - self.start
+        line = f'{elapsed:.3f} {event} tid={get_ident()}'
+        self.get_logger().info(line)
+        return line
+
+    def tick(self):
+        self.pub.publish(String(data=self.mark('tick')))
+
+    def add(self, request, response):
+        tag = f'{request.a}+{request.b}'
+        self.mark('begin ' + tag)
+        time.sleep(10.0)
+        response.sum = request.a + request.b
+        self.mark('end ' + tag)
+        return response
+\end{lstlisting}
+\end{BookPanel}
+这三个方法仍在 \code{Lab} 类内。每次 \code{tick} 都把相同的记录写入日志和消息。服务用两个加数标识本次调用，先记下 \code{begin}，再休眠并求和，最后记下 \code{end}。不同请求使用各自的局部变量和响应对象，彼此不会覆盖求和结果。
+
+\noindent\begin{minipage}{\linewidth}
+\begin{BookPanel}{Python\quad 选择执行器并管理退出顺序}{executor\_lab.py}
+\begin{lstlisting}[style=bookSource]
+def main():
+    if len(sys.argv) != 2 or sys.argv[1] not in ('A', 'B', 'C', 'D'):
+        raise SystemExit('python3 executor_lab.py A|B|C|D')
+    mode = sys.argv[1]
+    rclpy.init(args=[])
+    node = Lab(mode)
+    if mode == 'A':
+        pool = SingleThreadedExecutor()
+    else:
+        pool = MultiThreadedExecutor(num_threads=2)
+    pool.add_node(node)
+    try:
+        pool.spin()
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        pool.shutdown()
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == '__main__':
+    main()
+\end{lstlisting}
+\end{BookPanel}
+\end{minipage}\par
+入口函数回到文件顶格。它先读取组别，再初始化 ROS 2，将节点交给选定的执行器。B、C、D 都显式指定两个工作线程，避免机器默认线程数影响对照。每轮等服务返回后再按 Ctrl+C，程序会依次关闭执行器、销毁节点并清理上下文。
+
+\subsection{用日志判断回调是否重叠}
+
+先在终端 A 按 Ctrl+C 停止原例。Lyrical 下可能出现 \code{KeyboardInterrupt}，这是手动中断时的异常信息。本节脚本已在入口函数中捕获这一异常。保留 B 中的订阅，在 A 中进入脚本所在目录，依次试验 A、B、C、D。每一轮只运行一个服务端。
+
+\begin{BookPanel}{终端 A\quad 启动第一组对照}{Bash}
+\begin{lstlisting}[style=bookCommand]
+python3 executor_lab.py A
+\end{lstlisting}
+\end{BookPanel}
+看到三条 \code{tick} 后，在 C 中执行本节开头的求和命令。等结果返回，再记录至少两次定时发布。下一轮将启动命令末尾的参数换成相应组别。下面摘录 C 组第一轮的实测日志。为便于对照，只去掉每行开头的日志级别、系统时间和节点名，保留服务调用前后各一次定时发布及其间的全部记录。
+
+\begin{BookPanel}{实测输出\quad 服务等待期间的定时发布}{C 组第一轮}
+\begin{lstlisting}[style=bookOutput]
+6.003 tick tid=139287049795264
+6.794 begin 7+5 tid=139287049795264
+7.003 tick tid=139287026689728
+8.003 tick tid=139287026689728
+9.003 tick tid=139287026689728
+10.003 tick tid=139287026689728
+11.003 tick tid=139287026689728
+12.003 tick tid=139287026689728
+13.003 tick tid=139287026689728
+14.003 tick tid=139287026689728
+15.003 tick tid=139287026689728
+16.003 tick tid=139287026689728
+16.795 end 7+5 tid=139287049795264
+17.003 tick tid=139287049795264
+\end{lstlisting}
+\end{BookPanel}
+先找同一请求的起止行。从第 6.794 秒进入服务回调，到第 16.795 秒返回，共经历 $16.795-6.794=10.001$ 秒。另一条线程在第 7.003 秒就进入了定时回调，此后一直发布到第 16.003 秒。若只看到两种线程号，却不知道它们何时工作，就不能推出两个回调发生了重叠。
+
+设第 $i$ 次定时回调的进入时刻为 $t_i$，服务的起止时刻为 $b$ 和 $e$。在同一轮完整日志中计算
+\begin{equation}
+  \Delta_{\max}=\max_{i\geq 2}(t_i-t_{i-1}),\qquad
+  N=\#\{i\mid b<t_i<e\}.
+  \label{eq:03-05-overlap}
+\end{equation}
+$\Delta_{\max}$ 描述最长的发布间隔，$N$ 统计服务等待期间有多少次定时回调进入。上面的两条服务记录之间恰有 10 条 \code{tick}，因此 $N=10$。计算整轮的最大间隔时，还要检查摘录之外的记录。第一轮 C 组共发布 19 条消息，18 个相邻间隔的最大值为 1.000 秒。
+
+每组重复三轮，分别保留完整日志。下表给出同一台 Ubuntu 26.04.1 虚拟机上的测量结果，使用 ROS 2 Lyrical、Python 3.14.4 和 \code{rclpy} 10.0.11。请按相同方法记录自己的结果，比较各组差异。
+
+\begin{table}[htbp]
+\centering
+\caption{单次求和请求下三轮实测的最大发布间隔与回调次数}
+\label{tab:03-05-results}
+\begin{tabularx}{\linewidth}{C{.09\linewidth}C{.18\linewidth}C{.18\linewidth}C{.18\linewidth}Y}
+\toprule
+组别 & 第一轮（秒） & 第二轮（秒） & 第三轮（秒） & 每轮的 $N$ \\
+\midrule
+A & 10.780 & 10.286 & 10.611 & 0 \\
+B & 10.311 & 10.859 & 10.661 & 0 \\
+C & 1.000 & 1.001 & 1.001 & 10 \\
+D & 1.001 & 1.001 & 1.000 & 10 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+表~\ref{tab:03-05-results} 中，A、B 两组的 $N$ 为零，原因分别是线程被占用和组内互斥。C、D 两组允许重叠，但调度和系统负载会影响具体次数。这里用休眠模拟等待输入输出。若换成大量纯 Python 计算，还要考虑 CPython 全局解释器锁（GIL）的影响。
+
+\subsection{两个服务请求能否同时处理}
+
+保持 C 组运行，先在终端 C 发出原来的请求。看到 \code{begin 7+5} 后，立即在准备好的终端 D 发出另一条请求。
+
+\begin{BookPanel}{终端 D\quad 在第一次求和结束前发出第二次请求}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 service call /add_two_ints example_interfaces/srv/AddTwoInts \
+  "{a: 20, b: 3}"
+\end{lstlisting}
+\end{BookPanel}
+第二个结果应为 23。C 组中两个服务调用共用同一个互斥组，第二个 \code{begin} 要等第一个 \code{end}。换成 D 组再试，若第二个请求及时到达，两个服务回调可能同时休眠。此时两个工作线程都被占用，定时器即使独占另一个组也要等待。
+
+在这台虚拟机上，C 组的第一个服务回调在第 16.823 秒结束，第二个在第 16.824 秒才开始。两个请求依次处理，定时发布的最大间隔为 1.002 秒。
+
+D 组的第二个服务回调在第 6.825 秒进入，此时第一个回调还要等到第 14.421 秒才结束。两者重叠了 $14.421-6.825=7.596$ 秒，定时发布的最大间隔增至 8.419 秒。两个结果仍分别为 12 和 23。可见，允许更多服务请求同时进入，也可能让周期性任务等得更久。
+
+\keypoint{共享数据怎样保护？}\quad 如果要显示最近一次已完成的加法，最好把两个加数、结果和完成时刻作为一条记录一起保存。可在构造函数里建立一把锁，服务回调在锁内替换整条记录，定时回调在锁内取得快照，然后在锁外格式化和发布。不要把十秒休眠也放进临界区，否则定时回调仍会长时间等锁。
+
+\keypoint{同步等待为何可能卡住？}\quad 如果把求和客户端也写进定时回调，在回调中同步等结果，而处理响应的工作又必须进入同一个互斥组，就会发生循环等待。可改用 \code{call_async} 发起请求后让定时回调返回，在完成回调里取结果。这样即使稍后才收到响应，组内也有机会处理它。
+
+\begin{troubleshoottable}{定时发布与求和服务的排查方法}{tab:03-05-troubleshoot}
+客户端一直等待服务 & 服务端未启动或名称不符 & \code{ros2 service list -t} & 确认加法服务及其类型后重试\\
+双线程下仍暂停发布 & 定时器与服务共用互斥组 & \code{python3 executor_lab.py C} & 对照 B 组，确认传入了新组对象\\
+结果与组别不符 & 上一轮节点还在运行 & \code{ros2 node list} & 关闭多余实例，再单独运行一组\\
+两个请求期间没有发布 & 两个线程都在等待 & \code{ros2 topic echo /string_topic} & 对照两对起止日志，限制并发请求数\\
+\end{troubleshoottable}
+
+\keypoint{思考与练习}\quad 只比较 A、B 两组能否判断增加线程的效果？若 D 组有两个服务回调重叠，怎样在不改动服务回调的情况下验证定时器是否在等线程？
+
+\keypoint{参考思路}\quad A、B 同时改变了线程数和分组，应改为比较 A、C。对 D 组只把线程数改为 3，保持两次请求的间隔接近，检查两段服务区间的交集中是否出现了 \code{tick}。
+
+\keypoint{拓展练习}\quad 先将去掉组别的完整日志交给语言模型，请它逐行指出重叠证据。再删去服务起止行，只保留相邻发布间隔。对照式~\eqref{eq:03-05-overlap}，说明第二份材料还支持哪些判断，哪些结论需要补充记录。
+
+\keypoint{本节小结}\quad 分析一次迟到的定时回调，先查线程是否空闲，再查回调组是否允许进入，最后核对共享资源是否被占用。执行器和回调组决定何时有机会执行回调。下一节将进一步讨论节点在什么状态下才应当提供功能。
