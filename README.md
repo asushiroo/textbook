@@ -107,7 +107,7 @@ python3 scripts/build.py book1 --clean
 
 为保证三册教材不同协作者产出的版式完全一致，全库采用**双基准统一模板**（详规见 [context/template_style_guide.md](context/template_style_guide.md)）：
 - **代码框样式**：统一使用 `common/latex/codebox.tex` 提供的 `BookPanel`（已在 `book-style.tex` 末尾自动加载，章节无需重复引入），命令用 `style=bookCommand`、输出用 `style=bookOutput`、源码用 `style=bookSource`（非 Python 语言加 `language=YAML/Xacro/C++`）。
-- **其余模板（以第一册第 5 章为基准）**：章首统一 `scenariobox` + 4 条双栏 `introduction` + `chaptermaptable`；实践末节统一 `safetychecktable` 与 `evalrubrictable`；排查矩阵用 `troubleshoottable`；章末 `outro.tex` 统一 `\chapterfaq` + `chapterproblems` + `answerhints`。
+- **其余模板（以第一册第 5 章为基准）**：章首统一 `scenariobox` + 4 条双栏 `introduction`（所有章节不加毕业要求/课程思政/跨册映射表）；实践末节统一 `safetychecktable` 与 `evalrubrictable`；排查矩阵用 `troubleshoottable`；章末 `outro.tex` 统一 `\chapterfaq` + `chapterproblems` + `answerhints`。
 - **新章 / 新节快速起步**：直接复制 `common/latex/templates/` 下的 `chapter.tex.tpl`、`section.tex.tpl`、`practice_section.tex.tpl`、`outro.tex.tpl` 到目标章节目录并去掉 `.tpl` 后缀即可编译。
 
 ## 五、多人 Git 协作规范

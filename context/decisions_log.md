@@ -5,7 +5,7 @@
 ## 2026-12-25 — 代码框与全套模板样式统一（提案 v1.0 + 第五章基准）
 
 1. **代码框统一样式接入**：采纳《ROS 2 系列教材 · 代码框样式提案 v1.0》，将 `common/latex/codebox.tex`（`BookPanel` + `bookCommand` / `bookOutput` / `bookSource`）纳入仓库并在 `common/latex/book-style.tex` 末尾统一加载；取消旧版英文 `Listing` 标题栏与分散配色。
-2. **非代码框模板以第一册第 5 章为统一基准**：将章首三件套（`scenariobox` + 4 条双栏 `introduction` + `chaptermaptable` 三行映射表）、正文字框（`boundarybox`/`safetybox`/`ideologybox`/`definition` 双花括号）、标准表环境（`troubleshoottable`/`safetychecktable`/`evalrubrictable`）及章末 `outro.tex` 三段式（`\chapterfaq` + `chapterproblems` + `answerhints`）全部固化进 `common/latex/book-style.tex`，并新增可直接复制的样板文件 `common/latex/templates/*.tpl` 与规范文档 `context/template_style_guide.md`。
+2. **非代码框模板以第一册第 5 章为统一基准**：将章首导引（`scenariobox` + 4 条双栏 `introduction`，**明确拍板所有章节一律不加**“毕业要求支撑 / 课程思政融入 / 跨册职责边界”三行映射表）、正文字框（`boundarybox`/`safetybox`/`ideologybox`/`definition` 双花括号）、标准表环境（`troubleshoottable`/`safetychecktable`/`evalrubrictable`）及章末 `outro.tex` 三段式（`\chapterfaq` + `chapterproblems` + `answerhints`）全部固化进 `common/latex/book-style.tex`，并新增可直接复制的样板文件 `common/latex/templates/*.tpl` 与规范文档 `context/template_style_guide.md`。
 3. **全局排版加固**：在 `book-style.tex` 引入 `[section]{placeins}` 与 `[H]` 固定清单表以防止表格跨标题漂移；修复 `example`/`solution`/`note`/`remark` 中文冒号与间距；优化 `\code{...}` 在窄列中的折行规则；全书图题、表题末尾统一不加句号。
 
 ## 2026-12-24 — 仓库重构与 `AGENTS.md` 规范定稿

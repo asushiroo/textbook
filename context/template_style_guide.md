@@ -32,15 +32,14 @@ angle = positions[names.index('boom_joint')]
 
 ## 二、非代码框统一模板（以第一册第 5 章为基准）
 
-### 1. 章首三件套（`chapters/chapterXX/chapter.tex`）
-每章首页严格保持“**场景导入 → 双栏学习目标 → 三行映射表**”三件套，控制篇幅使章首页一页收束、不跨页挤爆：
+### 1. 章首导引（`chapters/chapterXX/chapter.tex`）
+每章章首统一为“**场景导入 → 双栏学习目标**”两件套，干净利落直接进入第 X.1 节：
 1. `\chapter{<章标题>}` + `\label{ch:XX}`
 2. `\begin{scenariobox}[矿山与工程场景导入：<副主题>]`
 3. `\begin{introduction}[本章学习目标（<N> 课内学时）]`（推荐 4 条，左右双栏均衡）
-4. `\begin{chaptermaptable}{tab:XX-00-objectives-map}`（统一三行：`毕业要求支撑` / `课程思政融入` / `跨册职责边界`）
-5. 末尾调用 `\AutoLoadSections{XX}`
+4. 末尾调用 `\AutoLoadSections{XX}`
 
-> **注意**：`boundarybox`（附录 C 接口边界提示）应放到正文中首次出现假设参数的对应小节，**不要塞在章首页**。
+> **明确禁加项**：**所有章节章首一律不加**“毕业要求支撑 / 课程思政融入 / 跨册职责边界”三行映射表；`boundarybox`（附录 C 接口边界提示）也不要塞在章首页，应放到正文中首次出现假设参数的对应小节。
 
 ### 2. 盒式与数学环境使用约定
 | 环境名 | 用途 | 标准写法示例 |
@@ -55,7 +54,6 @@ angle = positions[names.index('boom_joint')]
 | `note` / `remark` | 简短工程笔记与注意事项 | `\begin{note}` / `\begin{remark}`（模板已自动补中文冒号间距） |
 
 ### 3. 标准化表格环境（禁止手写各异的绝对列宽 `cm`）
-- **章首映射表**：`\begin{chaptermaptable}{tab:XX-00-objectives-map} ... \end{chaptermaptable}`
 - **故障排查矩阵**：`\begin{troubleshoottable}{表题}{tab:XX-YY-troubleshoot} ... \end{troubleshoottable}`
 - **安全检查清单**（固定在当前小节标题下方，不漂移）：`\begin{safetychecktable}{表题}{tab:XX-YY-safety-checklist} ... \end{safetychecktable}`（四列：`序号 & 检查项 & 现场核验标准 & \chkbox`）
 - **结果定量评价表**（固定在当前小节标题下方，不漂移）：`\begin{evalrubrictable}{表题}{tab:XX-YY-eval-rubric} ... \end{evalrubrictable}`（四列：`评价指标 & 测量方法 & 验收合格阈值 & \recordline`）

@@ -4,7 +4,7 @@
 
 | 样板文件 | 复制目标路径（示例：第一册第 4 章） | 说明 |
 |---|---|---|
-| `chapter.tex.tpl` | `book1-ros2-dev/chapters/chapter04/chapter.tex` | 章首三件套（`scenariobox` + 4 条双栏 `introduction` + `chaptermaptable`）+ `\AutoLoadSections{04}` |
+| `chapter.tex.tpl` | `book1-ros2-dev/chapters/chapter04/chapter.tex` | 章首导引（`scenariobox` + 4 条双栏 `introduction`，不加映射表）+ `\AutoLoadSections{04}` |
 | `section.tex.tpl` | `book1-ros2-dev/chapters/chapter04/section01/section.tex` | 正文小节模板（`definition`、`boundarybox`、`BookPanel` 命令/输出/源码、`note`） |
 | `practice_section.tex.tpl` | `book1-ros2-dev/chapters/chapter04/section06/section.tex` | 章末综合实践节（环境核验、分阶段步骤、`safetybox`、`safetychecktable`、`evalrubrictable`） |
 | `outro.tex.tpl` | `book1-ros2-dev/chapters/chapter04/outro.tex` | 章末收束（`\chapterfaq` + `chapterproblems` + `answerhints`，自动紧跟末节加载） |

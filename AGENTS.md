@@ -108,7 +108,7 @@ text_book_cumt/
 1. **统一体例与共享模板（强制对齐，防止分工格式漂移）**：
    - 每章结构对齐总纲附录 E，所有版式与环境定义严格遵循 [context/template_style_guide.md](context/template_style_guide.md)，新章/新节从 `common/latex/templates/` 样板起步：
    - **代码框统一使用 `BookPanel`**（`common/latex/codebox.tex`）：命令用 `style=bookCommand`、输出用 `style=bookOutput`、源码用 `style=bookSource`（非 Python 语言显式指定 `language=YAML/Xacro/C++`），禁止新写裸 `lstlisting` 或自定义配色；
-   - **其余模板统一以第一册第 5 章为基准**：章首统一 `scenariobox` + 双栏 4 条 `introduction` + `chaptermaptable` 三行映射表；实践末节统一使用 `safetychecktable` 与 `evalrubrictable`；排查矩阵使用 `troubleshoottable`；章末 `outro.tex` 统一使用 `\chapterfaq` + `chapterproblems` + `answerhints`；正式定义/命题统一双花括号 `\begin{definition}{标题}{XX-YY-id}`；图题与表题末尾一律不加句号。
+   - **其余模板统一以第一册第 5 章为基准**：章首统一 `scenariobox` + 双栏 4 条 `introduction`（**所有章节均不加**毕业要求/课程思政/跨册职责三行映射表）；实践末节统一使用 `safetychecktable` 与 `evalrubrictable`；排查矩阵使用 `troubleshoottable`；章末 `outro.tex` 统一使用 `\chapterfaq` + `chapterproblems` + `answerhints`；正式定义/命题统一双花括号 `\begin{definition}{标题}{XX-YY-id}`；图题与表题末尾一律不加句号。
 2. **自然人类表达（参考桑欣写作技法 + 高校教材校准）**：
    完整范例与对照库见 [context/writing_style_guide.md](context/writing_style_guide.md)，原书范本见 `ref/01 ROS 2机器人开发：从入门到实践/ROS2机器人开发：从入门到实践 (桑欣) .pdf`（典型参考页：第 3 章 PDF p.76–81 概念类比与代码逐块拆解；第 5 章 p.165–166 小节收束与自然过渡；第 6 章 p.173–175 章节场景导入）。核心要求：
    - **对话式陪伴感**：适度使用“我们”“你”“先别急”“接下来我们一起……”建立工程师带教感，同时保持本科正规出版教材的严谨专业，不使用网红昵称或轻浮网络梗。
