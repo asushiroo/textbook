@@ -153,69 +153,12 @@ Joule 0 的挖掘工作装置可以看成从底盘到属具的一条主运动链
 
 \begin{figure}[htbp]
   \centering
-  \begin{tikzpicture}[x=1.35cm,y=1.35cm,>=stealth,font=\small]
-    % ---------------- (a) top view ----------------
-    \begin{scope}
-      \node[font=\small\bfseries] at (0.80,2.03) {(a) 俯视：转台偏航};
-      \draw[->,structurecolor,line width=.6pt] (0,0) -- (1.52,0) node[below,font=\footnotesize]{$x_b$};
-      \draw[->,structurecolor,line width=.6pt] (0,0) -- (0,1.52) node[left,font=\footnotesize]{$y_b$};
-      \fill[structurecolor!10] (0,0) circle[radius=0.40];
-      \draw[structurecolor!65,line width=.7pt] (0,0) circle[radius=0.40];
-      \draw[main,line width=2.2pt,line cap=round] (0,0) -- (1.06,0.73);
-      \draw[->,main,line width=.8pt] (0,0) -- (1.36,0.93);
-      \node[main,font=\footnotesize] at (1.55,0.84) {$x_t$};
-      \draw[->,second,line width=.7pt] (0.62,0) arc[start angle=0,end angle=34.5,radius=0.62];
-      \node[second,font=\footnotesize] at (0.83,0.27) {$q_{\mathrm{turret}}$};
-      \fill[structurecolor] (0,0) circle[radius=2.4pt];
-      \node[structurecolor,font=\footnotesize] at (0.05,-0.66) {回转中心 $O_t$};
-    \end{scope}
-    % ---------------- (b) side view ----------------
-    \begin{scope}[shift={(3.45,0.0)}]
-      \node[font=\small\bfseries] at (2.15,2.24) {(b) 侧视：工作装置俯仰};
-      \draw[structurecolor!45,line width=.8pt] (-0.25,-0.38) -- (4.55,-0.38);
-      \foreach \x in {-0.20,-0.02,...,4.50}
-        \draw[structurecolor!28,line width=.45pt] (\x,-0.38) -- ++(-0.10,-0.10);
-      \fill[structurecolor!10,draw=structurecolor!55,rounded corners=2pt]
-        (-0.15,-0.36) rectangle (1.15,-0.08);
-      \node[structurecolor!90!black,font=\footnotesize] at (0.50,-0.22) {底盘（本章固定）};
-
-      \coordinate (O) at (0.30,-0.06);
-      \coordinate (B) at (0.95,0.36);
-      \coordinate (A) at (2.60,2.02);
-      \coordinate (K) at (4.02,1.02);
-      \coordinate (E) at (4.36,0.34);
-
-      \draw[structurecolor,line width=5pt,line cap=round] (O) -- (B);
-      \draw[main,line width=6pt,line cap=round] (B) -- (A);
-      \draw[second,line width=5pt,line cap=round] (A) -- (K);
-      \draw[fill=structurecolor!16,draw=structurecolor!85,line width=.9pt,line join=round]
-        (K) -- (E) -- (4.25,0.21) -- (3.96,0.31) -- cycle;
-
-      \foreach \p/\c in {O/structurecolor,B/main,A/main,K/second}
-        \fill[white,draw=\c,line width=.85pt] (\p) circle[radius=2.7pt];
-
-      \draw[->,main,line width=.55pt] (B) -- ++(0.52,0.52);
-      \draw[->,second,line width=.55pt] (A) -- ++(0.43,-0.27);
-
-      \node[main,font=\small] at (1.62,1.62) {\texttt{boom\_link}};
-      \node[second,font=\small] at (3.40,1.80) {\texttt{arm\_link}};
-      \node[structurecolor,font=\small,anchor=west] at (4.52,0.98) {\texttt{bucket\_link}};
-      \node[structurecolor,font=\footnotesize,anchor=west] at (4.52,0.50) {\texttt{ee\_site}};
-      \node[structurecolor,font=\footnotesize,anchor=east] at (0.60,0.34) {\texttt{turret\_link}};
-      \node[structurecolor,font=\footnotesize] at (0.30,-0.62) {$O_t$};
-      \node[main,font=\footnotesize] at (1.17,0.38) {$O_b$};
-      \node[main,font=\footnotesize] at (2.72,2.21) {$O_a$};
-      \node[second,font=\footnotesize] at (4.03,0.78) {$O_k$};
-
-      \node[draw=structurecolor,circle,inner sep=0pt,minimum size=8pt,font=\tiny] at (4.12,-0.16) {$\times$};
-      \node[structurecolor,font=\footnotesize,anchor=west] at (4.24,-0.16) {$+y$ 垂直于纸面};
-    \end{scope}
-  \end{tikzpicture}
-  \caption{Joule 0 工作装置的坐标系约定。左：俯视，转台绕 $+z$ 的偏航角 $q_{\mathrm{turret}}$；右：侧视，工作装置各俯仰关节绕 $+y$ 轴转动。细箭头示意动臂、斗杆的局部 $+x$ 轴方向。$+y$ 轴垂直于纸面，使 $(x,y,z)$ 构成右手系。示意图中的角度与杆件长度不代表实机尺寸}
+  \includegraphics[width=0.64\linewidth]{chapters/chapter05/images/ch05_s01_digital_twin_frames.png}
+  \caption{Joule 0 数字孪生中的 K5901 工作装置。图中的圆圈编号标出本章的 link 坐标系：① \texttt{world}、② \texttt{base\_link}、③ \texttt{turret\_link}、④ \texttt{boom\_link}、⑤ \texttt{arm\_link}、⑥ \texttt{bucket\_link}、⑦ \texttt{ee\_site}。数字孪生保留了液压缸和四连杆闭链；5.3 节为了把位姿传递讲清楚，只建立四关节串联教学模型}
   \label{fig:05-01-excavator-frames}
 \end{figure}
 
-图~\ref{fig:05-01-excavator-frames} 与表~\ref{tab:05-01-joule0-frames} 给出本节采用的坐标系约定。坐标系的命名与后续 URDF 的 link 名一一对应；每个关节坐标系的原点取在相应铰点（转动中心），$x$ 轴沿该连杆的参考方向，$y$ 轴沿俯仰铰链轴，$z$ 轴由右手定则确定。这样，TF 树中的每一条边就对应一个明确的父子关系和一个关节变量。
+图~\ref{fig:05-01-excavator-frames} 在数字孪生截图上标出了本章使用的连杆坐标系，表~\ref{tab:05-01-joule0-frames} 给出对应约定。坐标系的命名与后续 URDF 的 link 名一一对应；每个关节坐标系的原点取在相应铰点（转动中心），$x$ 轴沿该连杆的参考方向，$y$ 轴沿俯仰铰链轴，$z$ 轴由右手定则确定。这样，TF 树中的每一条边就对应一个明确的父子关系和一个关节变量。
 
 \begin{table}[htbp]
   \centering
@@ -257,7 +200,7 @@ Joule 0 的挖掘工作装置可以看成从底盘到属具的一条主运动链
 其中符号 $s_i$ 与零位偏置 $b_i$ 由设备接口、装配零位和所选坐标方案共同确定。它们在标定表中给出，不能在程序里凭直觉猜一个。
 
 \begin{remark}
-同一台 K5901 在当前平台文档中还有两套 body 坐标方案 \texttt{k5901\_v1} 与 \texttt{k5901\_v2}：零件、销轴与实体装配不变，只是动臂/斗杆的局部坐标绕各自 $+y$ 轴相差一个小角度（约 $10.50^\circ$ 与 $10.28^\circ$）。由于语义角按所选 body 坐标计算，\textbf{同一实体姿态}在两套方案下的读数读出来可以不同；同一组语义角指令在两套方案下也会得到不同实体姿态。这不等于 IMU 零位被重新标定，也不能把一套方案的角度轨迹混入另一套方案。使用前必须记录坐标方案（profile）及其版本；切换后应重新核对限位、标定和旧数据。
+同一台 K5901 在当前平台文档中还有两套 body 坐标方案 \texttt{k5901\_v1} 与 \texttt{k5901\_v2}：零件、销轴与实体装配不变，只是动臂/斗杆的局部坐标绕各自 $+y$ 轴相差一个小角度（约 $10.50^\circ$ 与 $10.28^\circ$）。由于语义角按所选 body 坐标计算，\textbf{同一实体姿态}在两套方案下的读数读出来可以不同；同一组语义角指令在两套方案下也会得到不同实体姿态。这不等于 IMU 零位被重新标定，也不能把一套方案的角度轨迹混入另一套方案。使用前必须记录坐标方案（profile）及其版本；切换后应重新核对限位、标定和旧数据。数字孪生工程当前的配置把开发机侧默认设为 \texttt{k5901\_v2}，Orange Pi 端设为 \texttt{k5901\_v1}；这属于当前实现，本章不把其中一套固定为最终机械标准。
 \end{remark}
 
 \subsection{从关节到末端：一个旋转合成算例}

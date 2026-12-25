@@ -14,18 +14,8 @@ tf2 把每个坐标系看作树上的一个结点，把“父坐标系到子坐�
 
 \begin{figure}[htbp]
   \centering
-  \begin{tikzpicture}[node distance=1.65cm,font=\small,
-      frame/.style={draw=structurecolor!65,fill=structurecolor!5,rounded corners=2pt,
-        minimum height=.62cm,inner sep=4pt,font=\ttfamily\small}]
-    \node[frame] (world) {world};
-    \node[frame,right=of world] (base) {base\_link};
-    \node[frame,right=of base] (turret) {turret\_link};
-    \node[frame,right=of turret,opacity=.55] (more) {……};
-    \draw[->,structurecolor!80,line width=.9pt] (world) -- node[above,font=\footnotesize]{静态} (base);
-    \draw[->,main,line width=.9pt] (base) -- node[above,font=\footnotesize]{动态} (turret);
-    \draw[->,structurecolor!45,line width=.7pt,dashed] (turret) -- (more);
-  \end{tikzpicture}
-  \caption{本节建立的最小 TF 树。\texttt{world}$\to$\texttt{base\_link} 是固定边，\texttt{base\_link}$\to$\texttt{turret\_link} 随转台绕 $+z$ 的偏航角变化，由动态广播发布；虚线及省略号表示 5.4 节将补出的其余连杆}
+  \includegraphics[width=0.66\linewidth]{chapters/chapter05/images/ch05_s02_tf_tree.png}
+  \caption{运行第 5.2 节的静态广播节点、动态广播节点与 \texttt{joint\_states} 源后，用 \texttt{ros2 run tf2\_tools view\_frames} 实际生成的 TF 树。\texttt{world}$\to$\texttt{base\_link} 是静态边，\texttt{base\_link}$\to$\texttt{turret\_link} 是动态边；图内的平均速率与缓冲长度是 \texttt{view\_frames} 对本次运行的统计。本图只包含本节实际启动的三个坐标系，5.4 节把 URDF 交给 \texttt{robot\_state\_publisher} 后，其余连杆会作为这条链的后续节点出现}
   \label{fig:05-02-tf2-turret-tree}
 \end{figure}
 
@@ -350,7 +340,7 @@ ros2 run joule0_tf2 tf_listener
     静态边 & \texttt{ros2 run tf2\_ros tf2\_echo base\_link world} & 平移全零，四元数为 $(0,0,0,1)$ \\
     转台位姿 & \texttt{ros2 run tf2\_ros tf2\_echo turret\_link base\_link} & 平移为零；$q_z=\sin(\psi/2)$、$q_w=\cos(\psi/2)$ 随关节角变化 \\
     组合查询 & \texttt{ros2 run tf2\_ros tf2\_echo turret\_link world} & 与上项一致（本例 \texttt{world} 与 \texttt{base\_link} 重合） \\
-    TF 树 & \texttt{ros2 run tf2\_tools view\_frames} & 生成 \texttt{frames.pdf} 树图（见正文） \\
+    TF 树 & \texttt{ros2 run tf2\_tools view\_frames} & 生成 \texttt{frames.pdf} 树图（见图~\ref{fig:05-02-tf2-turret-tree}） \\
     \bottomrule
   \end{tabularx}
 \end{table}
