@@ -16,37 +16,32 @@ jobs:
     if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     outputs:
-      books: ${{ steps.changed.outputs.books }}
+      sections: ${{ steps.changed.outputs.sections }}
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
+          fetch-depth: 2
           persist-credentials: false
 
-      - name: Select books changed across the PR
+      - name: Select sections changed by this PR
         id: changed
+        shell: bash
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          # Include both sides of moves between books.
-          git diff --no-renames --name-only "$BASE...$HEAD_SHA" > "$RUNNER_TEMP/paths"
-          books=()
-          for dir in book1-ros2-dev book2-autonomous-ops book3-rl-physical-ai; do
-            if grep -Eq "^(common/latex/|scripts/build\.py$|$dir/)" "$RUNNER_TEMP/paths"; then
-              books+=("${dir%%-*}")
-            fi
-          done
-          echo "books=$(jq -cn '$ARGS.positional' --args "${books[@]}")" >> "$GITHUB_OUTPUT"
+          # Compare the tested merge with its base, excluding changes already on main.
+          sections=$(git diff --no-renames --name-only -z "$BASE" HEAD | node .github/scripts/preview-sections.cjs)
+          echo "sections=$sections" >> "$GITHUB_OUTPUT"
 
   build:
+    name: Build ${{ matrix.target.name }}
     needs: select
-    if: needs.select.outputs.books != '[]'
+    if: needs.select.outputs.sections != '[]'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        book: ${{ fromJSON(needs.select.outputs.books) }}
+        target: ${{ fromJSON(needs.select.outputs.sections) }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -57,13 +52,15 @@ jobs:
         with:
           run: |
             apk add --no-cache python3 uv
-            book="${{ matrix.book }}"
-            uv run --no-project --isolated --offline scripts/build.py "$book"
-            cp "$book"-*/build/main.pdf "$book.pdf"
+            dir="${{ matrix.target.dir }}"
+            ch="${{ matrix.target.chapter }}"
+            sec="${{ matrix.target.section }}"
+            uv run --no-project --isolated --offline scripts/build.py "$dir" "ch$ch" "sec$sec"
+            cp "$dir/build/ch$ch-s$sec.pdf" "${{ matrix.target.name }}.pdf"
 
       - uses: actions/upload-artifact@v7
         with:
-          path: ${{ matrix.book }}.pdf
+          path: ${{ matrix.target.name }}.pdf
           if-no-files-found: error
           archive: false
           retention-days: 14
@@ -73,7 +70,7 @@ jobs:
     if: >-
       !cancelled() && github.event.pull_request.head.repo.full_name == github.repository &&
       (github.event.action == 'closed' || needs.build.result == 'success' ||
-       (needs.select.result == 'success' && needs.select.outputs.books == '[]'))
+       (needs.select.result == 'success' && needs.select.outputs.sections == '[]'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -82,14 +79,14 @@ jobs:
       - uses: actions/download-artifact@v8
         if: needs.build.result == 'success'
         with:
-          pattern: book*.pdf
+          pattern: book*-ch*-s*.pdf
           merge-multiple: true
           skip-decompress: true
 
       - name: Publish or remove the PDF-only branch and refresh the PR comment
         uses: actions/github-script@v9
         env:
-          BOOKS: ${{ needs.select.outputs.books || '[]' }}
+          SECTIONS: ${{ needs.select.outputs.sections || '[]' }}
         with:
           script: |
             const fs = require('node:fs');
@@ -99,7 +96,7 @@ jobs:
             const ref = `heads/${branch}`;
             const marker = '<!-- pr-pdf-preview -->';
             const prefix = `PDF preview for PR #${number} `;
-            const books = JSON.parse(process.env.BOOKS);
+            const sections = JSON.parse(process.env.SECTIONS);
             const closed = context.payload.action === 'closed';
             const { git, issues, pulls } = github.rest;
             const { data: pr } = await pulls.get({ ...repo, pull_number: number });
@@ -120,14 +117,14 @@ jobs:
             }
 
             let body;
-            if (closed || !books.length) {
+            if (closed || !sections.length) {
               if (previous) await git.deleteRef({ ...repo, ref });
-              const reason = closed ? 'PR 已关闭或合并' : '本次 PR 已无教材改动';
+              const reason = closed ? 'PR 已关闭或合并' : '本次 PR 已无可预览的小节';
               body = `${marker}\n🧹 ${reason}，临时预览分支 \`${branch}\` 已清理。`;
             } else {
               const tree = [];
-              for (const book of books) {
-                const path = book + '.pdf';
+              for (const { name } of sections) {
+                const path = name + '.pdf';
                 const content = fs.readFileSync(path, 'base64');
                 const { data } = await git.createBlob({ ...repo, content, encoding: 'base64' });
                 tree.push({ path, mode: '100644', type: 'blob', sha: data.sha });
@@ -143,7 +140,7 @@ jobs:
               const url = `${context.serverUrl}/${repo.owner}/${repo.repo}`;
               const links = tree.map(({ path }) =>
                 `- **${path}** · [在线预览](${url}/blob/${sha}/${path}) · [下载](${url}/raw/${sha}/${path})`);
-              body = [marker, '### 📄 教材 PDF 预览', '', ...links, '',
+              body = [marker, '### 📄 教材小节 PDF 预览', '', ...links, '',
                 `PR 提交 \`${short}\` · 临时分支 \`${branch}\` 将在 PR 合并或关闭后删除。`].join('\n');
             }
 
@@ -153,6 +150,6 @@ jobs:
               c.user?.login === 'github-actions[bot]' && c.body?.startsWith(marker));
             if (existing) {
               await issues.updateComment({ ...repo, comment_id: existing.id, body });
-            } else if (!closed && books.length) {
+            } else if (!closed && sections.length) {
               await issues.createComment({ ...target, body });
             }
