@@ -1,4 +1,4 @@
-\section{joint\_state\_publisher 与 robot\_state\_publisher 联动}\label{sec:05-04}
+﻿\section{joint\_state\_publisher 与 robot\_state\_publisher 联动}\label{sec:05-04}
 
 在实验台上调 Joule~0 时，常见的一幕是：URDF 已经加载，RViz2 里也能看到整台挖掘机，但你拖动 \code{joint_state_publisher_gui} 的滑块，动臂、斗杆和铲斗却没有反应。模型本身没坏，缺的是把关节位置送进 TF 树的链路。这一节我们就把 \code{joint_state_publisher} 和 \code{robot_state_publisher} 接起来，看看关节状态怎样变成模型姿态。
 
@@ -187,8 +187,3 @@ ros2 run tf2_ros tf2_echo base_link boom_link
 
 预览 launch、真机 launch 和 RViz2 配置最好分开保存，并用文件名区分用途。同一个 launch 文件里既启动 GUI 又启动设备驱动，会让操作者很难判断当前状态由谁发布；把切换关系写清楚，比在文件里加注释开关更可靠。
 
-\begin{problemset}[5.4 练习]
-  \item 只启动 \code{robot_state_publisher}，能否在 RViz2 中看到随关节变化的模型？还需要哪些节点或数据？
-  \item 真机运行时，如果 \code{joint_state_publisher_gui} 没有停止，模型会出现什么现象？如何用命令确认？
-  \item 设备驱动只发布部分关节，而 URDF 中还有未发布的可动关节，RViz2 中会出现什么现象？应当怎样检查？
-\end{problemset}
