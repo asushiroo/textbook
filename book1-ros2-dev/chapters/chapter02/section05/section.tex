@@ -1,0 +1,394 @@
+\section{CLI 工具链与首次低速安全单关节操控}
+\label{sec:02-05}
+\begingroup
+\clubpenalty=10000
+\widowpenalty=10000
+\tcbset{joule code panel/.append style={unbreakable},defstyle/.append style={unbreakable}}
+
+向左轮发出转动指令，稍后读到角速度为零。左轮没动过，还是转过一段又停了？
+
+上一节的接口清单告诉我们从哪里发送指令、从哪里读取状态。要回答这个问题，还得知道指令发给了谁、反馈记录了哪个关节，以及两次读数之间发生了什么。
+
+\subsection{ROS~2 CLI 工具链及其基本用法}
+
+\begin{definition}{命令行接口与 ROS~2 CLI 工具链}{02-05-cli}
+命令行接口（Command Line Interface，CLI）是用户通过文本命令与软件交互的接口。ROS~2 提供了一组以 \code{ros2} 为共同入口的命令行工具。这些工具相互配合，构成 ROS~2 CLI 工具链，可用于查询通信关系、查看数据格式和收发消息。
+\end{definition}
+
+\paragraph{怎样读懂一条命令}
+常用命令的结构如下。尖括号标出命令组和子命令，方括号表示参数和选项随具体命令而定。实际输入时省去这些括号。
+
+\begin{center}
+\texttt{ros2 <命令组> <子命令> [参数] [选项]}
+\end{center}
+
+以 \texttt{ros2 topic info /fishbot/left\_speed -v} 为例，命令组 \code{topic} 指明操作对象是话题，子命令 \code{info} 表示查询信息，参数 \code{/fishbot/left_speed} 指定要查的话题。加上 \code{-v} 选项，除了消息类型和发布者、订阅者的数量，还能查到相应的节点名。
+
+怎样知道哪些参数必填？用 \texttt{ros2 topic --help} 可以查看话题命令的子命令。要查明 \code{info} 所需的参数和可用的选项，可用 \texttt{ros2 topic info --help}。
+
+\paragraph{怎样选用命令组}
+表~\ref{tab:02-05-cli} 列出了常用的命令组。查询时，前一条命令的输出常常是下一条命令的参数。例如，从节点信息中查到话题名，就可以用它查询消息类型，再根据类型查找字段定义。
+
+\begin{table}[H]
+\centering
+\caption{ROS~2 常用命令组及其用途}
+\label{tab:02-05-cli}
+\begin{tabularx}{\linewidth}{@{}llX@{}}
+\toprule
+命令组 & 常用子命令 & 主要用途\\
+\midrule
+\code{ros2 node} & \code{list}、\code{info} & 列出节点，查询节点的通信接口\\
+\code{ros2 topic} & \code{info}、\code{echo}、\code{pub}、\code{hz} & 查询话题，收发消息，估计接收频率\\
+\code{ros2 interface} & \code{list}、\code{show} & 列出接口类型，查看字段定义\\
+\code{ros2 service} & \code{list}、\code{call} & 列出服务，发送请求并获取响应\\
+\code{ros2 action} & \code{list}、\code{send_goal} & 列出动作，向动作服务器发送目标\\
+\code{ros2 param} & \code{get}、\code{set} & 读取或设置节点参数\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{从节点找到指令与反馈}
+图~\ref{fig:02-05-wheels} 中，FishBot 的两个驱动轮各通过一个转动关节与车体相连。关节角 $q$ 表示车轮相对车体的角位置。半径为 $r$ 的左轮转过 $\Delta q$ 时，轮缘标记沿圆周移动的弧长为 $s$。
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  font=\small, >=Stealth, line cap=round, line join=round,
+  outline/.style={draw=structurecolor,line width=.85pt},
+  pointer/.style={draw=structurecolor!75,line width=.55pt},
+  part/.style={font=\small\bfseries,text=structurecolor},
+  axis mark/.style={draw=structurecolor!65,dash pattern=on 4pt off 2pt on .8pt off 2pt}
+]
+  % 俯视图中两个轮关节独立，中心线只表示轴线的位置。
+  \begin{scope}
+    \draw[outline,fill=structurecolor!9] (0,0) circle (1.60);
+    \draw[draw=structurecolor!45,fill=softbg] (0,0) circle (1.47);
+    \foreach \a in {47,133,227,313}
+      \draw[draw=structurecolor!60,fill=white] (\a:1.32) circle (.057);
+    \foreach \i/\ink in {-1/main,1/structurecolor}{
+      \begin{scope}[xscale=\i]
+        \draw[draw=\ink,fill=\ink!16,rounded corners=1.5pt]
+          (.79,-.28) rectangle (1.36,.28);
+        \draw[draw=\ink,fill=\ink!40] (1.36,-.105) rectangle (1.65,.105);
+        \draw[draw=\ink,fill=\ink!15,rounded corners=2pt,line width=.9pt]
+          (1.57,-.78) rectangle (2.14,.78);
+        \foreach \k in {-3,...,3}{
+          \draw[\ink,line width=1.3pt] (1.64,.2*\k+.045)--(1.855,.2*\k-.035)--(2.07,.2*\k+.045);
+        }
+      \end{scope}
+    }
+    \draw[axis mark] (-2.48,0)--(2.48,0);
+    \draw[structurecolor,-{Stealth[length=2.8mm]},line width=1.1pt] (0,0)--(0,1.19);
+    \fill[structurecolor] (0,0) circle (.065);
+    \node[structurecolor] at (0,-.42) {车体};
+    \node[above,structurecolor] at (0,1.67) {前方};
+    \foreach \i/\ink/\side/\state in {-1/main/左轮/试转,1/structurecolor/右轮/静止}{
+      \draw[\ink,line width=.6pt] (\i*1.85,.80)--(\i*2.27,1.22)--(\i*3.42,1.22);
+      \node[part,text=\ink] at (\i*2.85,1.50) {\side};
+      \node[text=\ink] at (\i*2.85,.90) {\state};
+    }
+    \node at (0,-2.08) {（a）车体俯视图};
+  \end{scope}
+  % 侧视图将转角放大。两条半径指向同一轮缘标记先后的两个位置。
+  \begin{scope}[xshift=7.25cm]
+    \draw[outline,fill=structurecolor!10] (0,0) circle (1.60);
+    \draw[draw=structurecolor!50,fill=white] (0,0) circle (1.40);
+    \fill[main!10] (0,0)--(1.6,0) arc (0:65:1.6)--cycle;
+    \draw[pointer,-{Stealth[length=2.1mm]}] (0,0)--(205:1.6)
+      node[midway,below right=-1pt,text=structurecolor] {$r$};
+    \draw[structurecolor,densely dashed,line width=.8pt] (0,0)--(1.60,0);
+    \draw[main,line width=1.05pt] (0,0)--(65:1.6);
+    \draw[main,line width=1.05pt,-{Stealth[length=2mm]}] (.71,0) arc (0:65:.71);
+    \node[main] at (32.5:1.10) {$\Delta q$};
+    \draw[main,line width=2pt] (1.6,0) arc (0:65:1.6);
+    \node[main] at (32.5:1.96) {$s$};
+    \draw[pointer] (1.60,0)--(2.38,0) node[right,text=structurecolor] {转动前};
+    \draw[main,line width=.6pt] (65:1.60)--(2.38,{1.60*sin(65)}) node[right] {转动后};
+    \draw[outline,fill=white] (1.60,0) circle (.079);
+    \fill[main] (65:1.60) circle (.087);
+    \draw[outline,fill=white] (0,0) circle (.16);
+    \fill[structurecolor] (0,0) circle (.061);
+    \node at (.55,-2.08) {（b）左轮侧视图（转角放大）};
+  \end{scope}
+\end{tikzpicture}
+\caption{FishBot 的两个驱动轮与左轮转角示意}
+\label{fig:02-05-wheels}
+\end{figure}
+
+本例只向左轮发出速度指令，右轮应保持静止。进行这样的\textbf{单关节操控}时，为什么还要观察右轮？
+
+配套程序 \code{fishbot_wheel.py} 用简化的运动学模型模拟两个轮关节。模型只接收左轮速度指令，同时发布两轮的状态。本节的话题名和运动限制均由该程序定义。
+
+各终端按第 2.3 节的方法选用同一个独立仿真域。在 \code{examples/ch02_s05} 目录下启动节点。
+
+\begin{BookPanel}{终端 A\quad 启动轮关节仿真节点}{Bash}
+\begin{lstlisting}[style=bookCommand]
+python3 fishbot_wheel.py
+\end{lstlisting}
+\end{BookPanel}
+
+仿真节点名为 \code{/wheel_demo}。查询它的接口时，重点看订阅者和发布者两栏。
+
+\begin{BookPanel}{终端 B\quad 查询仿真节点的接口}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 node info /wheel_demo
+\end{lstlisting}
+\end{BookPanel}
+
+\begin{BookPanel}{节点信息摘录}{/wheel\_demo}
+\begin{lstlisting}[style=bookOutput]
+Subscribers:
+  /fishbot/left_speed: std_msgs/msg/Float64
+Publishers:
+  /fishbot/joint_states: sensor_msgs/msg/JointState
+\end{lstlisting}
+\end{BookPanel}
+
+图~\ref{fig:02-05-topics} 中，箭头从发布者指向订阅者。仿真节点 \code{/wheel_demo} 在指令话题上是订阅者，接收左轮的目标角速度。在反馈话题上，它是发布者，提供两个轮关节的状态。
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  font=\small, line cap=round,
+  endpoint/.style={draw=structurecolor!70,fill=softbg,line width=.7pt,rounded corners=2pt,
+                   minimum width=2.86cm,minimum height=1.18cm,inner sep=2pt,align=center},
+  stream/.style={line width=1pt,-{Stealth[length=2.6mm,width=2mm]},shorten >=1pt,shorten <=1pt},
+  topic/.style={above=2pt,inner sep=1pt,font=\footnotesize\ttfamily},
+  quantity/.style={below=2pt,inner sep=1pt,font=\small}
+]
+  \node[endpoint] (sender) at (-6.85,0) {终端 B\\[-1pt]{\footnotesize\texttt{ros2 topic pub}}};
+  \node[endpoint,draw=main,fill=main!6,minimum width=2.72cm] (model) at (0,0) {终端 A\\[-1pt]{\footnotesize\texttt{/wheel\_demo}}};
+  \node[endpoint] (reader) at (6.85,0) {终端 C\\[-1pt]{\footnotesize\texttt{ros2 topic echo}}};
+  \draw[stream,main] (sender.east)--(model.west)
+    node[midway,topic] {/fishbot/left\_speed} node[midway,quantity] {左轮目标角速度};
+  \draw[stream,structurecolor] (model.east)--(reader.west)
+    node[midway,topic] {/fishbot/joint\_states} node[midway,quantity] {两轮的关节角与角速度};
+\end{tikzpicture}
+\caption{试转时的速度指令与关节反馈}
+\label{fig:02-05-topics}
+\end{figure}
+
+\subsection{话题名、消息类型与物理量}
+
+\paragraph{谁会收到指令}
+现在已知指令话题。用前面介绍的 \code{-v} 选项反查，看看除了仿真节点，还有没有别的节点会收到这条指令。
+
+\par\medskip\noindent\begin{minipage}{\linewidth}
+\begin{BookPanel}{终端 B\quad 查找速度指令的接收方}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic info /fishbot/left_speed -v
+\end{lstlisting}
+\end{BookPanel}
+
+\begin{BookPanel}{速度话题的端点信息摘录}{ROS 2 CLI}
+\begin{lstlisting}[style=bookOutput]
+Type: std_msgs/msg/Float64
+Publisher count: 0
+Subscription count: 1
+Node name: wheel_demo
+Node namespace: /
+\end{lstlisting}
+\end{BookPanel}
+\end{minipage}\par\medskip
+
+结合订阅者数量、节点名和命名空间，可以认出唯一的接收方是 \code{/wheel_demo}。\code{Publisher count} 为 0，表示当前没有发现速度发布者。车轮是否静止还要看反馈。
+
+首次操控前应核对接收对象，排除其他指令来源。若两个程序同时发指令，就难以判断是哪条指令引起了运动。一次查询只能反映当时的连接情况，不能保证某个程序独占控制权。
+
+\paragraph{一个数值表示什么}
+将上面查到的消息类型交给 \code{ros2 interface show}，就能看到字段定义。
+
+\begin{BookPanel}{终端 B\quad 查看速度指令的消息定义}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 interface show std_msgs/msg/Float64
+\end{lstlisting}
+\end{BookPanel}
+
+输出中的 \texttt{float64 data} 表明消息只有一个双精度浮点数字段。数值的物理含义由接口约定。本例中，\code{data} 表示左轮的目标角速度，单位为 $\mathrm{rad/s}$，正负号表示转动方向。
+
+\paragraph{一条反馈对应哪个关节、哪个时刻}
+从 \code{info} 和 \code{show} 了解通信关系与消息结构后，可以用 \code{echo} 读取实际数据。选项 \code{--once} 让命令在收到一条消息后退出。
+
+\par\medskip\noindent\begin{minipage}{\linewidth}
+\begin{BookPanel}{终端 B\quad 读取试转前的关节状态}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic echo /fishbot/joint_states --once
+\end{lstlisting}
+\end{BookPanel}
+
+\begin{BookPanel}{关节状态示例，数组按行列出}{JointState}
+\begin{lstlisting}[style=bookOutput]
+header:
+  stamp:
+    sec: 12
+    nanosec: 980000000
+  frame_id: ''
+name: [right_wheel_joint, left_wheel_joint]
+position: [0.3, 1.2]
+velocity: [0.0, 0.0]
+effort: []
+\end{lstlisting}
+\end{BookPanel}
+\end{minipage}\par\medskip
+
+先在 \code{name} 中找到关节名，再读其余非空数组中相同位置的值。这里左轮排在第二位，\code{position} 和 \code{velocity} 的第二项分别给出它的关节角和角速度。换一个发布程序，排列顺序可能改变。\code{effort} 为空，表示没有提供力矩数据，不能据此断定力矩为零。
+
+车轮静止时，相邻两条消息的角度可以完全相同。怎样判断状态是否还在更新？看仿真节点写入的时间戳 \code{header.stamp}。其中 \code{sec} 记录整秒，\code{nanosec} 记录不足一秒的纳秒数。示例中的时间戳为 $12.980\,\mathrm{s}$。若下一条消息的两项读数为 13 和 $30\,000\,000$，则采样间隔为 $13.030-12.980=0.050\,\mathrm{s}$。跨越整秒时，两个字段要合起来读。这里算出的是两次状态采样的时间间隔，与终端先后显示两条消息的时间间隔可能不同。
+
+\subsection{怎样限制首次运动的范围}
+
+车轮以同样的低速转动一分钟，转过的角度是半秒内的 120 倍。要限制首次运动的范围，除了限制速度，还要规定指令的最长作用时间。
+
+\begin{definition}{单次运动的角位移}{02-05-displacement}
+设转动关节在时刻 $t_0$ 和 $t_1$ 的连续角度读数分别为 $q(t_0)$ 和 $q(t_1)$，角速度为 $\omega(t)$，则这一时段的角位移为
+\[
+  \Delta q=q(t_1)-q(t_0)=\int_{t_0}^{t_1}\omega(t)\,\mathrm{d}t .
+\]
+当角速度保持恒定时，$\Delta q=\omega T$，其中 $T=t_1-t_0$。
+\end{definition}
+
+若角速度幅值不超过 $\omega_{\max}$，指令作用时间 $T$ 不超过 $T_{\max}$，则
+\[
+ |\Delta q|\leq\int_{t_0}^{t_1}|\omega(t)|\,\mathrm{d}t
+ \leq \omega_{\max}T_{\max}.
+\]
+中间的积分表示累计转角。关节先正转再原路返回，净角位移为零，累计转角却包含往返两段。因此，单看终点无法判断途中是否越过限位。
+
+对于有角度限位的关节，试转前要把预计的最大转角与运动方向上的剩余行程比较。FishBot 的驱动轮可以连续转动，本例仍为一次试转规定累计转角上限。
+
+\par\noindent\begin{minipage}{\linewidth}
+\begin{example}[怎样为一次左轮试转选择速度]
+一次试转的累计转角不得超过 $0.15\,\mathrm{rad}$，速度指令最多保持 $0.50\,\mathrm{s}$。允许的最大角速度幅值是多少？若半径为 $32\,\mathrm{mm}$ 的车轮以 $0.20\,\mathrm{rad/s}$ 转动半秒，轮缘上的标记沿圆周移动多远？
+\end{example}
+\begin{solution}
+由累计转角的上界可得，角速度幅值应限制在 $0.15/0.50=0.30\,\mathrm{rad/s}$ 以内。以 $0.20\,\mathrm{rad/s}$ 转动半秒，关节转过 $0.10\,\mathrm{rad}$，约为 $5.7^\circ$。由弧长公式可得 $s=r|\Delta q|=32\times0.10\,\mathrm{mm}=3.2\,\mathrm{mm}$。
+\end{solution}
+\end{minipage}
+
+谁来保证半秒后停下？若靠人切换终端发送停止指令，很容易错过停止时刻。配套模型在接收端限制速度和作用时间。超速指令会被拒绝，速度随即置零。有效指令到期后自动停止，提前收到零速度指令也会停止。模型假设速度可以瞬时改变，未计入制动过程。
+
+若每收到一条相同指令就重新计时，重复发送便可能让车轮一直转下去。因此，模型每次启动只接受一次有效的非零指令。如需再次试转，应重新启动仿真节点。
+
+\subsection{从关节反馈判断指令的执行结果}
+
+试转只持续半秒，等发完指令再订阅，很可能只看到停止后的状态。我们先观察反馈，再发送指令。保持终端 A 中的仿真节点运行，另开终端 C 查询状态消息的接收频率。
+
+\begin{BookPanel}{终端 C\quad 估计状态消息的接收频率}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic hz /fishbot/joint_states
+\end{lstlisting}
+\end{BookPanel}
+
+仿真节点每隔 $0.05\,\mathrm{s}$ 发布一次状态，对应 $20\,\mathrm{Hz}$。\code{hz} 输出的 \code{average rate} 按消息到达的时间间隔统计，受通信与进程调度影响，可能与按时间戳算出的采样频率略有差别。
+
+在终端 C 按 \code{Ctrl+C} 结束统计。去掉前面用过的 \code{--once}，就可以连续观察试转前后的状态。
+
+\begin{BookPanel}{终端 C\quad 连续显示关节状态}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic echo /fishbot/joint_states
+\end{lstlisting}
+\end{BookPanel}
+
+时间戳持续更新时，记下两轮的初始角度。在终端 B 中，使用前面查到的话题名和消息类型，给左轮发送一条角速度指令。
+
+\begin{BookPanel}{终端 B\quad 向左轮发送一条角速度指令}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic pub --once /fishbot/left_speed std_msgs/msg/Float64 \
+  '{data: 0.2}'
+\end{lstlisting}
+\end{BookPanel}
+
+反斜杠将两行连成一条命令。引号内按 YAML 格式给 \code{data} 赋值，冒号后留一个空格。这里的 \code{--once} 只规定发送一条消息，速度能保持多久由接收端决定。
+
+按上述写法，\code{pub} 默认等待至少一个订阅者匹配后才发送。若一直等待，先核对话题名，再检查节点是否仍在运行。终端 B 显示已发布后，怎样从终端 C 的反馈判断指令是否生效？
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  x=12cm,y=1cm,font=\small, line cap=round,line join=round,
+  axis/.style={draw=structurecolor!85,line width=.60pt,-{Stealth[length=2mm]}},
+  gridline/.style={draw=structurecolor!28,line width=.45pt},
+  event/.style={draw=structurecolor!60,line width=.6pt,dash pattern=on 3pt off 2.5pt},
+  sample/.style={circle,inner sep=0pt,minimum size=5.8pt,draw=white,line width=.65pt},
+  tick/.style={left=2pt,inner sep=1pt},
+  charttitle/.style={text=structurecolor,anchor=east,inner sep=0pt}
+]
+  % 横坐标的单位是秒。两幅曲线共用一条时间轴，圆点标出表中三次采样。
+  \fill[main!13] (0,3.52) rectangle (.5,4.92);
+  \foreach \x/\h in {-.10/3.52,.25/4.92,.75/3.52}
+    \draw[structurecolor!38,line width=.5pt,densely dotted] (\x,0)--(\x,\h);
+  \foreach \x in {0,.5} \draw[event] (\x,0)--(\x,5.42);
+  \node[above,text=structurecolor] at (0,5.42) {收到指令};
+  \node[above,text=structurecolor] at (.50,5.42) {有效期结束};
+  \draw[gridline] (-.20,4.92)--(0,4.92);
+  \foreach \h/\val in {.43/1.20,1.18/1.25,1.93/1.30}{
+    \draw[gridline] (-.20,\h) node[tick,text=black] {$\val$} --(.83,\h);
+  }
+  \foreach \base/\top in {3.52/5.30,0/2.34}{
+    \draw[axis] (-.20,\base)--(.88,\base);
+    \draw[axis] (-.20,\base)--(-.20,\top);
+  }
+  \node[charttitle] at (-.19,5.64) {$\omega_\mathrm{L}/(\mathrm{rad/s})$};
+  \node[charttitle] at (-.19,2.68) {$q_\mathrm{L}/\mathrm{rad}$};
+  \node[tick] at (-.20,4.92) {$0.20$};
+  \node[tick] at (-.20,3.52) {$0$};
+  \foreach \x/\val in {-.10/{-0.10},0/0,.25/0.25,.50/0.50,.75/0.75}{
+    \draw[structurecolor!85] (\x,0)--(\x,-.09) node[below=1pt,text=black] {$\val$};
+  }
+  \node[right,text=structurecolor] at (.88,0) {$t/\mathrm{s}$};
+  \draw[main,line width=1.4pt] (-.20,3.52)--(0,3.52)--(0,4.92)--(.50,4.92)--(.50,3.52)--(.83,3.52);
+  \node[main,fill=main!13,inner sep=1.5pt] at (.25,4.22) {$\Delta q_\mathrm{L}=0.10\,\mathrm{rad}$};
+  \draw[structurecolor,line width=1.4pt] (-.20,.43)--(0,.43)--(.50,1.93)--(.83,1.93);
+  \draw[main,line width=.8pt,{Stealth[length=1.9mm]}-{Stealth[length=1.9mm]}]
+    (.60,.46)--(.60,1.90) node[midway,right=2pt,fill=white,inner sep=2pt] {$\Delta q_\mathrm{L}$};
+  \foreach \x/\w/\q in {-.10/3.52/.43,.25/4.92/1.18,.75/3.52/1.93}{
+    \node[sample,fill=main] at (\x,\w) {};
+    \node[sample,fill=structurecolor] at (\x,\q) {};
+  }
+\end{tikzpicture}
+\caption{左轮试转时的角速度、关节角与三个时刻的采样值}
+\label{fig:02-05-pulse}
+\end{figure}
+
+图~\ref{fig:02-05-pulse} 中，下标 $\mathrm{L}$ 表示左轮。两条曲线共用时间轴，以模型收到指令的时刻为零点。上图阴影的面积等于下图双向箭头所示的关节角增量。角速度归零后，关节角仍保持在新的位置。
+
+模型收到指令时还会额外发布一条状态，不能简单地用消息条数推算时间。可将第一条左轮角速度非零的反馈时间戳作为近似起点，其他消息的时间戳减去它，便得到相对时刻。
+
+\begin{table}[H]
+\noindent 表~\ref{tab:02-05-states} 列出模型在三个时刻的计算结果，左轮的读数对应图~\ref{fig:02-05-pulse} 中的实心点。负时间表示指令到达之前。表中按关节名将左轮数据列在右轮之前。运行 \texttt{python3 fishbot\_wheel.py --preview} 可离线查看这些数据。\par\medskip
+\centering
+\caption{一次低速试转中两个关节的状态}
+\label{tab:02-05-states}
+\begin{tabularx}{\linewidth}{C{.16\linewidth}*{4}{>{\centering\arraybackslash}X}}
+\toprule
+相对时刻 & 左轮角度 & 右轮角度 & 左轮角速度 & 右轮角速度\\
+$\mathrm{s}$ & $\mathrm{rad}$ & $\mathrm{rad}$ & $\mathrm{rad/s}$ & $\mathrm{rad/s}$\\
+\midrule
+$-0.10$ & 1.20 & 0.30 & 0.00 & 0.00\\
+$0.25$ & 1.25 & 0.30 & 0.20 & 0.00\\
+$0.75$ & 1.30 & 0.30 & 0.00 & 0.00\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+回到开头的问题。角速度为零，只能说明采样时车轮静止。要判断车轮是否转过，还可以比较试转前后的关节角。
+
+\begin{example}[一次容易误判的试转]
+某次试转前后的角度数组分别为 $[0.30,1.20]$ 和 $[0.40,1.20]$，关节顺序均为右轮、左轮，末次角速度均为零。能否凭 $0.10\,\mathrm{rad}$ 的转角认定试转成功？
+\end{example}
+\begin{solution}
+不能。增加的是第一项，对应右轮，左轮的角度没有变化。此时应暂停发送指令，核对指令话题对应的关节与反馈中的关节名称。
+\end{solution}
+
+本例按预定时间停止，用反馈检验结果。若要根据实际转角决定何时停止，程序就要反复读取状态、计算剩余转角。第 3 章将介绍怎样把这些工作交给 ROS~2 节点。
+
+\par\medskip\noindent\begin{minipage}{\linewidth}
+\subsection*{思考与练习}
+\begin{enumerate}
+  \item 什么是 ROS~2 CLI 工具链？已知仿真节点名为 \code{/wheel_demo}，怎样依次使用 \code{ros2 node}、\code{ros2 topic} 和 \code{ros2 interface} 查到左轮速度指令的消息字段？指出每一步要从输出中提取什么信息。
+  \item 某仿真节点收到速度指令后一直保持该速度，直到收到新指令。若发布者用 \code{--once} 发送一条低速指令后退出，关节会自行停止吗？说明接收端限制指令有效期的作用。
+  \item 某转动关节单次运动的累计转角不得超过 $0.12\,\mathrm{rad}$，指令最长作用时间为 $0.40\,\mathrm{s}$。允许的最大角速度幅值是多少？若将作用时间上限加倍，速度上限应怎样调整？
+  \item 表~\ref{tab:02-05-states} 的首末两行中，两轮的角速度均为零。只看这两行，怎样判断左轮是否转动过？再结合中间一行，能否断定左轮在转动期间始终匀速？请说明理由。
+\end{enumerate}
+\end{minipage}\par
+\endgroup
