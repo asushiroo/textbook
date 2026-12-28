@@ -6,6 +6,10 @@
 
 | 图片编号 | 仓库相对路径 | 内容描述 | 已引用位置 | 入库日期 |
 |---|---|---|---|---|
+| 04-06-a | book1-ros2-dev/chapters/chapter04/images/ch04_s06_restored.png | 作者提供的 Jazzy 仿真截图，绘图区局部（恢复 2.0 后的朝向） | 4.6 | 2026-12-28 |
+| 04-06-b | book1-ros2-dev/chapters/chapter04/images/ch04_s06_raised.png | 作者提供的 Jazzy 仿真截图，绘图区局部（在线调到 2.5 后的朝向） | 4.6 | 2026-12-28 |
+| 04-06-c | book1-ros2-dev/chapters/chapter04/images/ch04_s06_active.png | 作者提供的 Jazzy 仿真截图，绘图区局部（本轮保持 0.1） | 4.6 | 2026-12-28 |
+| 04-06-d | book1-ros2-dev/chapters/chapter04/images/ch04_s06_next.png | 作者提供的 Jazzy 仿真截图，绘图区局部（下一轮采用 2.5） | 4.6 | 2026-12-28 |
 | 04-01-a | book1-ros2-dev/chapters/chapter04/images/ch04_s01_circle.png | 作者提供的 Jazzy 仿真截图（画圆，仅保留绘图区） | 4.1 | 2026-12-25 |
 | 04-01-b | book1-ros2-dev/chapters/chapter04/images/ch04_s01_goal.png | 作者提供的 Jazzy 仿真截图（定点，仅保留绘图区） | 4.1 | 2026-12-25 |
 | 04-04-a | book1-ros2-dev/chapters/chapter04/images/ch04_s04_draw.png | 作者提供的 Jazzy 仿真截图，仅保留绘图区（绘制完成） | 4.4 | 2026-12-25 |

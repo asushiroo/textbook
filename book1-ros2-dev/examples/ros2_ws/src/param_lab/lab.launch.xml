@@ -1,0 +1,7 @@
+<launch>
+  <arg name="limit" default="2.0"/>
+  <node pkg="turtlesim" exec="turtlesim_node" output="screen"/>
+  <node pkg="param_lab" exec="experiment" output="screen">
+    <param name="cancel_at" value="$(var limit)"/>
+  </node>
+</launch>
