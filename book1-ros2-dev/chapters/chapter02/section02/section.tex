@@ -1,0 +1,263 @@
+\section{工作空间结构与 colcon 构建系统}
+\label{sec:02-02}
+
+上一节运行海龟模拟器时，我们只给出了包名和程序名。现在自己创建一个 \code{demo_python_pkg}，为什么 \code{colcon list} 已经列出了它，\code{ros2 pkg list} 却还查不到？我们把 Python 和 C++ 两个示例包放进同一个工作空间，分别在创建、构建和加载环境后查询一次，看看包在哪一步变得可用。
+
+\subsection{底层环境与叠加工作空间}
+
+把源码放进一个目录，和把编好的程序装到系统能找到的位置，是开发中的两个步骤。ROS 2 用功能包组织源码、依赖声明和安装规则。我们可以把多个相关功能包放在一起构建。
+
+\begin{definition}{工作空间}{02-02-workspace}
+工作空间（workspace）是组织一组功能包源码并集中进行构建、安装和测试的目录。构建时已加载的环境称为底层环境（underlay）。在它的基础上构建并加载的新工作空间称为叠加工作空间（overlay）。
+\end{definition}
+
+本节使用 Ubuntu 24.04 LTS 和 ROS 2 Jazzy。底层环境位于 \code{/opt/ros/jazzy}，提供 \code{rclpy} 和 \code{rclcpp} 等程序库。我们将把新包安装到 \code{chapt2_ws} 内。加载这个工作空间后，终端既可以找到原来的海龟模拟器，也可以找到刚安装的示例包。遇到同名包时，用 \code{ros2 pkg prefix} 查明当前终端实际选中了哪一份。
+
+\subsection{工作空间目录结构与功能包组织}
+
+第一次建工作空间时，只需创建源码目录 \code{src}。构建完成后，再回到根目录查看，就能分清另外三个目录的用途。
+
+\begin{table}[htbp]
+\centering
+\small
+\caption{工作空间 chapt2\_ws 中的四个目录}
+\label{tab:02-02-directories}
+\begin{tabularx}{\linewidth}{L{0.15\linewidth}L{0.36\linewidth}Y}
+\toprule
+目录 & 存放的内容 & 什么时候查看 \\
+\midrule
+\code{src/} & 功能包源码和配置文件 & 修改节点、增删依赖或调整安装规则时 \\
+\code{build/} & 各包的构建中间文件 & 检查编译配置和缓存时 \\
+\code{install/} & 安装后的包、资源索引与环境脚本 & 加载环境或查找可执行程序时 \\
+\code{log/} & 每次构建的日志 & 终端只给出失败摘要，需要回查原因时 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+下面的目录树中，为什么有两个同名的 \code{demo_python_pkg} 目录？
+
+\begin{BookPanel}{目录结构\quad Python 功能包主要文件}{终端}
+\begin{lstlisting}[style=bookOutput]
+src/demo_python_pkg/
+|-- package.xml    setup.cfg    setup.py
+|-- resource/demo_python_pkg
++-- demo_python_pkg/{__init__.py, python_node.py}
+\end{lstlisting}
+\end{BookPanel}
+
+外层目录是 ROS 2 功能包的根目录。\code{package.xml} 记录包名、版本、依赖和构建类型。内层目录是可导入的 Python 包，\code{python_node.py} 才是我们要编辑的节点文件。把它放在外层，即使文件名正确，Python 也可能无法按配置的模块路径找到它。
+
+安装时，\code{setup.py} 把 \code{resource/demo_python_pkg} 标记文件放入 ament 资源索引，并通过 \code{console_scripts} 注册命令入口。\code{setup.cfg} 指定脚本的安装位置。这样，查不到包时可以先检查资源索引，查得到包却找不到程序时则要检查入口和安装位置。
+
+\subsection{colcon 如何安排构建顺序}
+
+\code{colcon} 先从源码目录识别包，再读取依赖关系。若两个包互不依赖，构建任务可以并行执行。若其中一个包依赖另一个包提供的接口，构建工具就要先准备好该接口。依赖关系来自包清单，不能从两个目录的排列顺序推断。
+
+识别出构建类型后，\code{colcon} 将具体工作交给相应工具。\code{ament_python} 包通过 Python 打包工具安装模块和入口脚本，\code{ament_cmake} 包则依据 \code{CMakeLists.txt} 配置、编译并安装目标。两种包可以共用一条构建命令。
+
+\begin{table}[htbp]
+\centering
+\small
+\caption{从源码识别到运行时查询}
+\label{tab:02-02-commands}
+\begin{tabularx}{\linewidth}{L{0.42\linewidth}Y}
+\toprule
+命令 & 可以据此判断什么 \\
+\midrule
+\code{colcon list} & 当前目录下能识别出哪些源码包 \\
+\code{colcon build} & 所选包能否完成构建和安装 \\
+\code{ros2 pkg list} & 当前终端能从资源索引中查到哪些包 \\
+\code{ros2 pkg prefix demo_python_pkg} & 当前选中的包安装在哪里 \\
+\code{ros2 pkg executables demo_python_pkg} & 这个包提供了哪些可执行程序 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{创建并构建双包工作空间}
+
+\subsubsection{准备工具与源码目录}
+
+打开终端 A，加载 ROS 2 Jazzy 基础环境。第二条命令依次查询五个工具的路径。若五个工具都能找到，可跳过最后两条安装命令。安装前应先配置 ROS 2 软件源。
+
+\begin{BookPanel}{终端 A\quad 补齐开发工具}{Bash}
+\begin{lstlisting}[style=bookCommand]
+source /opt/ros/jazzy/setup.bash
+command -v colcon rosdep tree cmake g++
+sudo apt update
+sudo apt install ros-dev-tools tree
+\end{lstlisting}
+\end{BookPanel}
+
+安装后用 \code{g++ --version} 确认 C++ 编译器可用。即使 \code{rosdep} 检查通过，缺少编译器也会导致 C++ 包构建失败。只有首次配置 \code{rosdep} 时才需要执行 \code{sudo rosdep init}。随后用普通用户执行 \code{rosdep update} 更新依赖规则。
+
+\begin{BookPanel}{终端 A\quad 创建工作空间}{Bash}
+\begin{lstlisting}[style=bookCommand]
+mkdir -p ~/chapt2_ws/src
+cd ~/chapt2_ws/src
+pwd
+\end{lstlisting}
+\end{BookPanel}
+
+最后一行应显示以 \code{chapt2_ws/src} 结尾的绝对路径。若目录里已有同名示例包，先核对文件内容，避免覆盖已有练习。
+
+\subsubsection{创建示例包并检查源码}
+
+\begin{BookPanel}{终端 A\quad 分别创建 Python 包和 C++ 包}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 pkg create demo_python_pkg --build-type ament_python \
+  --license Apache-2.0 --node-name python_node --dependencies rclpy
+ros2 pkg create demo_cpp_pkg --build-type ament_cmake \
+  --license Apache-2.0 --node-name cpp_node --dependencies rclcpp
+tree demo_python_pkg
+\end{lstlisting}
+\end{BookPanel}
+
+\code{--node-name} 让工具同时生成节点文件和相应的构建配置，\code{--dependencies} 列出包所需的依赖。对照目录树找到 \code{demo_python_pkg/demo_python_pkg/python_node.py}，将其中的示例内容替换为下面的程序，保留工具生成的入口配置。
+
+\begin{BookPanel}{Python\quad 让节点报告自己的名称}{python\_node.py}
+\begin{lstlisting}[style=bookSource]
+import rclpy
+from rclpy.node import Node
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = Node('python_node')
+    try:
+        node.get_logger().info(f'Ready: {node.get_name()}')
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+\end{lstlisting}
+\end{BookPanel}
+
+前两行导入客户端库和节点类。入口函数 \code{main} 初始化运行环境，创建节点并打印名称。\code{spin} 让节点持续等待事件，按 Ctrl+C 后程序清理资源。这里先用日志判断程序是否启动，第 3 章再展开节点的运行机制。
+
+打开 \code{setup.py}，确认 \code{console_scripts} 中有 \code{python_node = demo_python_pkg.python_node:main}。等号左边是命令名，右边依次指向 Python 包、模块和入口函数。保存文件后回到工作空间根目录。
+
+\begin{BookPanel}{终端 A\quad 识别源码包}{Bash}
+\begin{lstlisting}[style=bookCommand]
+cd ~/chapt2_ws
+colcon list
+\end{lstlisting}
+\end{BookPanel}
+
+输出的三列分别表示包名、源码相对路径和构建类型。两个包都出现后，再继续检查依赖。
+
+\begin{BookPanel}{运行结果\quad 两个示例包}{终端}
+\begin{lstlisting}[style=bookOutput]
+demo_cpp_pkg     src/demo_cpp_pkg     (ros.ament_cmake)
+demo_python_pkg  src/demo_python_pkg  (ros.ament_python)
+\end{lstlisting}
+\end{BookPanel}
+
+此时 \code{colcon} 只读过源码。若底层环境里没有同名包，执行 \code{ros2 pkg list | grep -x demo_python_pkg} 还看不到匹配行。
+
+\subsubsection{检查依赖并构建}
+
+\begin{BookPanel}{终端 A\quad 核对包清单中的依赖}{Bash}
+\begin{lstlisting}[style=bookCommand]
+rosdep check --from-paths src --ignore-src
+\end{lstlisting}
+\end{BookPanel}
+
+\code{--from-paths src} 指定查找包清单的位置，\code{--ignore-src} 跳过已由源码提供的包。若提示缺少系统依赖，执行 \code{rosdep install --from-paths src --ignore-src}，核对安装提示后再检查一次。若依赖名称无法解析，应先检查包清单和规则缓存。
+
+\begin{BookPanel}{终端 A\quad 构建两个包并查看顶层目录}{Bash}
+\begin{lstlisting}[style=bookCommand]
+colcon build --symlink-install
+tree -L 1 -d
+\end{lstlisting}
+\end{BookPanel}
+
+\code{--symlink-install} 让安装过程尽可能用符号链接代替复制。先看构建摘要，再核对目录。下面省略了耗时和逐包日志。
+
+\begin{BookPanel}{运行结果\quad 构建摘要与目录摘录}{终端}
+\begin{lstlisting}[style=bookOutput]
+Summary: 2 packages finished
+.
+|-- build
+|-- install
+|-- log
++-- src
+\end{lstlisting}
+\end{BookPanel}
+
+两个包都已构建完成。默认独立安装时，\code{install} 下分别有两个以包名命名的目录。构建进程已经写入文件，但它不能替启动它的终端修改环境变量。
+
+先在终端 A 对照源码和安装结果。把下面两条命令中的路径放在一起看，哪一个目录可以用来编辑程序，哪一个目录中的文件会被 ROS 2 查找？
+
+\begin{BookPanel}{终端 A\quad 核对源码与安装结果}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ls src/demo_python_pkg/demo_python_pkg
+ls install/demo_python_pkg/lib/demo_python_pkg
+\end{lstlisting}
+\end{BookPanel}
+
+前一个目录中有 \code{python_node.py}，后一个目录中应有名为 \code{python_node} 的入口脚本。入口脚本根据安装配置调用模块里的 \code{main} 函数。即使脚本已经生成，仍需让运行终端知道从哪个安装前缀查找它。
+
+\subsubsection{对比加载前后的查询结果}
+
+另开终端 B，确保启动文件没有自动加载本工作空间。先查询一次，再加载脚本，用同一条命令重复查询。
+
+\begin{BookPanel}{终端 B\quad 比较功能包的可见性}{Bash}
+\begin{lstlisting}[style=bookCommand]
+source /opt/ros/jazzy/setup.bash
+cd ~/chapt2_ws
+ros2 pkg list | grep -x demo_python_pkg
+source install/local_setup.bash
+ros2 pkg list | grep -x demo_python_pkg
+ros2 pkg prefix demo_python_pkg
+ros2 run demo_python_pkg python_node
+\end{lstlisting}
+\end{BookPanel}
+
+第一次查询应没有匹配行。第二次出现包名后，继续核对安装路径与节点日志。以下假设主目录为 \code{/home/student}，日志只保留消息正文。
+
+\begin{BookPanel}{运行结果\quad 包名、安装前缀与节点日志摘录}{终端}
+\begin{lstlisting}[style=bookOutput]
+demo_python_pkg
+/home/student/chapt2_ws/install/demo_python_pkg
+Ready: python_node
+\end{lstlisting}
+\end{BookPanel}
+
+如果路径指向另一个工作空间，即使包名相同，也不能说明刚才的修改已经生效。看到日志后按 Ctrl+C 结束程序。这里已经加载了底层环境，所以只加载 \code{local_setup.bash}。若要一并加载构建时记录的底层环境，可改用 \code{source install/setup.bash}。
+
+\subsection{工作空间管理与常见问题排查}
+
+回到终端 A。只修改了 C++ 示例包，且依赖已经就绪时，可以单独构建它。
+
+\begin{BookPanel}{终端 A\quad 只构建 C++ 示例包}{Bash}
+\begin{lstlisting}[style=bookCommand]
+cd ~/chapt2_ws
+colcon build --symlink-install --packages-select demo_cpp_pkg
+\end{lstlisting}
+\end{BookPanel}
+
+这次摘要应只有一个包完成。若目标包还依赖工作空间中尚未构建的其他包，可将 \code{--packages-select} 换成 \code{--packages-up-to}，一并构建它在工作空间内的依赖。
+
+使用符号链接安装时，修改已链接的 Python 源文件后通常只需重启程序。若修改了入口或安装规则，就要重新构建相应的包，在新终端中加载环境。若工作空间根目录由 Git 管理，可在根目录的 \code{.gitignore} 中逐行写入以下规则。
+
+\begin{BookPanel}{版本管理\quad 忽略自动生成的目录}{.gitignore}
+\begin{lstlisting}[style=bookOutput]
+/build/
+/install/
+/log/
+\end{lstlisting}
+\end{BookPanel}
+
+这三行只匹配工作空间根目录下的生成目录。源码和包清单保留在 \code{src} 中。排查构建问题时，先查看日志中最早出现的错误，再决定是否需要重新构建。
+
+\begin{troubleshoottable}{工作空间常见问题与处理方法}{tab:02-02-troubleshoot}
+源码包未列出 & 所在目录错误或缺少包清单 & \code{pwd}、\code{colcon list} & 回到根目录检查 \code{src} 下的包清单 \\
+依赖检查失败 & 规则过期或依赖缺失 & \code{rosdep check --from-paths src --ignore-src} & 更新规则，按提示安装缺少的依赖 \\
+构建成功却查不到包 & 运行终端未加载安装环境 & \code{ros2 pkg list} & 在终端 B 加载安装脚本 \\
+运行的仍是旧程序 & 另一个工作空间有同名包 & \code{ros2 pkg prefix demo_python_pkg} & 在新终端按顺序加载所需环境 \\
+\end{troubleshoottable}
+
+\begin{note}
+开头的两条查询命令各有用途。\code{colcon list} 检查磁盘上的源码，\code{ros2 pkg list} 检查当前环境中的已安装包。确认本地程序能启动后，下一节再讨论不同终端中的节点怎样通过网络发现彼此。
+\end{note}
