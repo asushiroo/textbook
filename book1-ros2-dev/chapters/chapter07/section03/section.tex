@@ -1,0 +1,171 @@
+\section{离线回放与真机控制链路的安全隔离规范}
+\label{sec:07-03}
+
+\subsection{文件里的旧指令怎样又变成了新消息}
+
+双击一段录像，屏幕上会出现昨天的挖掘机；打开一个 ROS~2 播放器，今天正在运行的节点却可能真的收到昨天的消息。造成这种差别的关键在于，\code{ros2 bag play} 会在当前计算图上建立发布者。订阅端只要满足匹配条件，就可能像处理实时消息那样处理它们。
+
+翻到第 6 章的 \code{safety_gate_node.py}。安全门收到心跳时，用本机回调时刻更新计时。若把昨天的心跳也送回原话题，它可能被当作一次刚刚到达的心跳。再看 \code{cmd/safe_joint_vel}，它已经位于安全门下游。若旧包把这个话题直接发给驱动，今天的仲裁器甚至看不到这条指令。
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\footnotesize]
+\node[block,text width=21mm] (bag) at (0,0) {历史包\\只读副本};
+\node[block,text width=24mm] (play) at (3.65,0) {播放器\\只选关节状态};
+\node[topicbox,text width=35mm] (rev) at (8,0) {分析话题\\\texttt{/review/joint\_states}};
+\node[block,text width=22mm] (view) at (12.2,0) {模型与齿尖\\监测节点};
+\draw[flow] (bag)--(play);
+\draw[flow] (play)--node[above]{重映射}(rev);
+\draw[flow] (rev)--(view);
+\node[warnbox,text width=38mm] (old) at (3.65,-1.8) {旧速度、心跳、复位事件\\不进入播放清单};
+\node[warnbox,text width=32mm] (drv) at (12.2,-1.8) {真机驱动与执行器\\不接入分析环境};
+\draw[safetyred,dashed] (old.east)--(drv.west);
+\node[fill=white,text=safetyred,inner sep=2pt] at (8,-1.8) {断开设备通路};
+\end{tikzpicture}
+\caption{回放只重建观察路径。下方虚线表示必须切断的潜在连接}
+\label{fig:07-03-wall}
+\end{figure}
+
+图~\ref{fig:07-03-wall} 中有两处容易混淆。第一，状态话题和第 6 章的速度话题都可能使用 \code{JointState}。仅按消息类型过滤会把二者一起选中。第二，名称前缀只改变匹配路径，不能阻止另一个程序主动订阅这个新名称，或把它桥接出去。
+
+\begin{safetybox}[红线警示：启动播放器前必须切断真机通路]
+由操作者与复核人分别检查。分析机与真机控制网络及直连硬件分开，不加载驱动、控制器、转发桥或自动启动的控制程序。确认真机处于实验室规定的安全状态后，再在独立通信域中检查节点。只要有一条去向不明的执行通路，就停在文件分析这一步。不得通过向真机发送测试指令来证明隔离有效。
+\end{safetybox}
+
+\subsection{只给观察节点接一条状态线}
+
+普通演示常从第 6 章的总启动文件进入。那份文件会启动仲裁器、安全门和心跳节点。即使把模拟指令源关掉，安全门的输出发布者仍然存在。因此，这里只取第 5 章的模型与监测组件，用单独的 \code{view07.launch.py} 把它们接起来。
+
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{Python\quad 配置观察端的输入与时钟}{view07.launch.py}
+\begin{lstlisting}[style=bookSource]
+state = LaunchConfiguration('state')
+time = {'use_sim_time': ParameterValue(
+    LaunchConfiguration('sim_time'), value_type=bool)}
+# Node action in LaunchDescription:
+Node(package='robot_state_publisher', executable='robot_state_publisher',
+     parameters=[time, {'robot_description': desc}],
+     remappings=[('joint_states', state)])
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+
+第 1 行将输入话题留给启动参数决定。第 2、3 行把命令行传入的开关转成布尔值。最后一行把模型原来订阅的 \code{joint_states} 接到指定的分析话题上。完整文件还把相同的时钟选择交给静态变换节点、齿尖监测节点和 RViz2。它不启动滑块，也不启动真机适配器。
+
+\lab 结束滑块演练，使用三个新终端，进入 \code{examples/ch07}。每个终端加载第 7.2 节的 Jazzy 与工作空间环境，依次设置下面的变量。这里假定域号 72 已由实验负责人留给离线回放。
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{终端\quad 检查离线通信域}{Bash}
+\begin{lstlisting}[style=bookCommand]
+export ROS_DOMAIN_ID=72
+export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+unset ROS_STATIC_PEERS
+ros2 node list
+ros2 topic list -t
+ros2 bag info demo07
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+
+先看节点名单，再看话题及类型。没有发现真机节点只是一项检查，还要确认物理连接与转发配置已经处理。合成包只应列出 \code{/joint_states} 和 \code{/lab/frame}。若取用自己的包，按包清单重新确定允许播放的全限定话题名。
+
+在终端 A 启动观察端。在没有图形桌面的环境里，可在命令末尾加上 \code{gui:=false}。
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{终端 A\quad 启动观察端}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 launch ./view07.launch.py state:=/review/joint_states sim_time:=true
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+
+模型描述已经加载，但动臂还没有状态输入。此时不要为了消除 RViz2 的变换提示而启动滑块。到终端 B 先检查订阅者，再等待一条齿尖坐标。
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{终端 B\quad 核对订阅与齿尖坐标}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic info /review/joint_states -v
+ros2 topic echo /bucket_tip_point --once
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+
+核对状态话题的订阅者确为 \code{robot_state_publisher}，播放前应无状态发布者。第二条命令可能一直等待，留着这个窗口。在终端 C 运行下面的命令。
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{终端 C\quad 筛选并重映射关节状态}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 bag play demo07 --delay 2 --rate 0.5 --clock 100 \
+  --topics /joint_states \
+  --remap /joint_states:=/review/joint_states
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+
+读这条命令时，先看第二行。\code{--topics} 后面是包内的原始名字。第三行等号右边才是观察节点订阅的名字。第一行将播放延后 2 秒，再以半速播放。\code{--clock 100} 让播放器以指定频率发布回放时钟。提高时钟发布频率不会把原来的关节数据变成每秒 100 次采样。
+
+\checkresult 在终端 B 查找带有 \code{header} 和 \code{point} 的结果。先确认 \code{frame_id} 是 \code{sandpit_frame}，再记录以米表示的三个坐标。若没有收到齿尖坐标，沿 \code{sandpit_frame}、\code{base_footprint}、\code{base_link} 到 \code{bucket_tip} 检查静态和动态变换。播放器退出后也结束观察端，下一轮从空缓存开始。
+
+\subsection{暂停以后，按一次右方向键会发生什么}
+
+想仔细看第 $32$ 秒附近的几条消息，反复开关播放器很难停在同一个地方。我们用刚才的隔离环境重新做一轮。先退出前一轮播放器和观察端，按原样重启终端 A 的观察端。在终端 B 执行下面的命令，只显示重映射后状态消息的时间戳。
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{终端 B\quad 查看消息头时间戳}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic echo /review/joint_states sensor_msgs/msg/JointState \
+  --field header.stamp
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+
+这里写出了消息类型。因此，即使终端 C 的播放器还没启动，订阅端也知道要按什么结构接收数据。终端 C 改用暂停启动，保留原来的话题筛选和重映射。
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{终端 C\quad 从暂停状态开始}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 bag play demo07 --start-paused --clock 100 \
+  --topics /joint_states \
+  --remap /joint_states:=/review/joint_states
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+
+把键盘焦点留在终端 C。表~\ref{tab:07-03-keys} 列出 \href{https://github.com/ros2/rosbag2/blob/jazzy/rosbag2_transport/include/rosbag2_transport/play_options.hpp}{Jazzy 播放器}的默认按键。操作前先看启动提示，确认当前终端可以接收按键。
+\begin{table}[htbp]
+\centering\small
+\caption{怎样控制回放节奏并核对观测时间}
+\label{tab:07-03-keys}
+\begin{tabularx}{\linewidth}{L{0.15\linewidth}L{0.28\linewidth}Y}
+\toprule
+按键 & 播放器的操作 & 在另一个终端看什么\\
+\midrule
+右方向键 & 暂停时播放下一条选中的消息 & 抄下连续三条关节消息的时间戳\\
+空格键 & 在暂停与继续之间切换 & 区分暂停前已排队的消息与新发消息\\
+上、下方向键 & 分别提高、降低播放速率 & 比较相邻消息的到达间隔和头时间戳之差\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\lab 在暂停状态下逐条播放，接着按空格连续播放，再改变播放速率。第 7.2 节导出的前两个关节时间戳分别为 $30.000\,\mathrm{s}$ 和 $30.050\,\mathrm{s}$。如果订阅者从第一条开始完整接收，消息头相差 $50\,\mathrm{ms}$。即使隔两秒才按下一次右方向键，也不会把这个差改成两秒。
+
+一次单步处理一条选中的记录，不保证 RViz2 画面每次都变化。打开 \code{make_demo.py} 可以看到，开始的一秒里动臂角保持 $0.100\,\mathrm{rad}$。若时间戳向前走而角度没变，先看这一段的记录值。练习结束后在各终端按 Ctrl+C 退出，再做下一轮接线实验。
+
+\subsection{让一次失败有明确的解释}
+
+做一轮安全的反例。重新启动观察端，把 \code{state} 改成 \code{/review/wrong_joint_states}，其余条件不变。先核对错误话题上的订阅者，再播放同一个合成包。这个实验只改分析端的输入名，全程保持真机隔离。
+
+\begin{table}[htbp]
+\centering\small
+\caption{改变一个名字后，怎样区分播放故障和接线故障}
+\label{tab:07-03-negative}
+\begin{tabularx}{\linewidth}{L{0.21\linewidth}YY}
+\toprule
+检查项 & 正常接线 & 故意错接\\
+\midrule
+回放时钟 & 在播放期间推进 & 同样推进\\
+正确的分析话题 & 有播放器和模型订阅者 & 有播放器，模型订阅者缺席\\
+错误的分析话题 & 无需存在 & 模型在等，没有状态发布者\\
+新鲜的齿尖位置 & 变换齐备后可取得 & 缺少动态关节变换，无法更新\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+恢复原名后再试一次。若故障随输入名出现又消失，就有理由把问题定位到接线。这个实验还说明，即使看到了 \code{/clock}，也不能推断状态已经送达。
+
+\paragraph{回到章首的那一帧}
+第 5 章的齿尖监测程序用 \code{Time()} 查询最新可用变换，适合观察整体动作。要把齿尖画到指定画面上，需按画面的消息头时间查询，并等待变换缓存覆盖该时刻。只有同一段内、两侧样本有效且间距合适，才考虑插值。缺少一侧时不要悄悄退回最新姿态。这样就能区分“回放能动”和“这一帧的位置可信”两个结论。
