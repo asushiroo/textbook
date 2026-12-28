@@ -1,0 +1,372 @@
+\section{rclpy 节点核心编程与面向对象封装}
+\label{sec:03-02}
+
+2.4 节导出了设备计算图，2.5 节完成了限位确认后的低速单关节测试。接下来要让程序持续做一件事：以 5~Hz 读取 Joule~0 的四个关节角（\code{turret}、\code{boom}、\code{arm}、\code{bucket}），用 \code{sensor_msgs/msg/JointState} 发布到 \code{joint_states}，供第 5 章的 \code{robot_state_publisher}、TF 和 RViz2 使用。
+
+很多同学的第一个版本会把“读设备、拼消息、发布、等待”全写进一个 \code{while True} 循环。程序能打印数据，但这样的写法很难再加一个订阅回调，无法响应参数修改，离开真机就测不了，退出时还常常来不及清理资源。本节把节点写成一个对象：构造函数只负责“装配”，回调函数负责“做事”，设备数据来源被隔离到可替换的接口之后。
+
+\subsubsection*{本节目标}
+
+\begin{enumerate}
+  \item 能说明 rclpy 节点的生命周期：初始化、实例化、自旋与退出。
+  \item 能使用 \code{Node} 的构造函数、参数、发布者、订阅者和定时器组成最小可用节点。
+  \item 能按“ROS 通信外壳—关节数据源—启动入口”的职责划分，封装 Joule~0 状态监测节点。
+  \item 能用命令行验证节点、话题、频率与参数，并定位常见启动错误。
+\end{enumerate}
+
+\subsection{rclpy 程序的生命周期：先装配，再自旋}
+\label{sec:03-02-lifecycle}
+
+每个 rclpy 程序都遵循同一条主线：初始化上下文 $\rightarrow$ 创建节点 $\rightarrow$ 自旋 $\rightarrow$ 退出。ROS~2 Jazzy 的官方教程使用 \code{rclpy.init(args=args)} 初始化、\code{rclpy.spin(node)} 自旋，退出时销毁节点并调用 \code{rclpy.try_shutdown()}；同时捕获 \code{KeyboardInterrupt} 与 \code{ExternalShutdownException} 处理中断。最小骨架如下。
+
+\begin{BookPanel}{Python\quad 最小 rclpy 节点骨架}{minimal\_node.py}
+\begin{lstlisting}[style=bookSource]
+import rclpy
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
+
+
+class MinimalNode(Node):
+    def __init__(self) -> None:
+        super().__init__("minimal_node")
+
+
+def main(args=None) -> None:
+    rclpy.init(args=args)
+    node = MinimalNode()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == "__main__":
+    main()
+\end{lstlisting}
+\end{BookPanel}
+
+这段骨架包含四个不可省略的动作。
+
+\begin{enumerate}
+  \item \code{rclpy.init(args=args)}：初始化 ROS~2 上下文，并解析 \code{--ros-args} 等 ROS 专用参数。把 \code{main} 的 \code{args} 传进来，后面的 \texttt{-p 参数:=值} 覆盖才能生效。
+  \item 实例化 \code{Node} 子类：\code{super().__init__("minimal_node")} 向 ROS 图注册节点名。必须最先调用，此后才能使用 \code{create_publisher()}、\code{declare_parameter()} 等成员方法。
+  \item \code{rclpy.spin(node)}：阻塞等待并分派该节点的回调——定时器、订阅、服务、动作、参数事件都在这里被处理。程序不需要自己写 \code{while True} 来“转圈”。
+  \item \sloppy 退出：按 Ctrl+C 通常触发 \code{KeyboardInterrupt}；若是外部请求关闭，则可能出现 \code{ExternalShutdownException}。Jazzy 中 \code{rclpy.init()} 返回 \code{None}，不能写成 \code{with rclpy.init(...):}；示例因此在 \code{finally} 中显式销毁节点并调用 \code{rclpy.try_shutdown()}，保证正常与异常路径上都能释放资源。\code{try_shutdown()} 在上下文已经关闭时会安全返回，不会重复关闭报错。
+\end{enumerate}
+
+需要特别注意的是，不要在 \code{__init__} 里写 \code{while True}、\code{time.sleep()} 长循环或无限等待设备。那样构造永远不返回，\code{rclpy.spin(node)} 永远到不了，订阅、参数和关闭信号都无法处理。构造只做一次性装配；周期性的工作交给 3.4 节的定时器回调。
+
+\subsection{在构造函数中“装配”节点}
+\label{sec:03-02-ctor}
+
+\code{Node} 子类的构造函数是装配区：声明参数、读取并校验配置、创建发布者/订阅者/定时器、写一条启动日志。下面的代码节选给出了 Joule~0 监测节点构造函数的关键语句，完整类见 3.2.3 节。
+
+\begin{BookPanel}{Python\quad 构造函数中的装配（节选）}{state\_monitor\_node.py}
+\begin{lstlisting}[style=bookSource]
+self.declare_parameter("publish_rate_hz", 5.0)
+self.declare_parameter("frame_id", "base_link")
+rate = float(self.get_parameter("publish_rate_hz").value)
+if not math.isfinite(rate) or rate <= 0.0:
+    raise ValueError("publish_rate_hz 必须为正数")
+self._frame_id = str(self.get_parameter("frame_id").value)
+
+self._publisher = self.create_publisher(JointState, "joint_states", 10)
+self._timer = self.create_timer(1.0 / rate, self._on_timer)
+\end{lstlisting}
+\end{BookPanel}
+
+构造函数里最常用的是表~\ref{tab:03-02-node-members} 列出的成员方法。它们都定义在 \code{Node} 基类中，子类在 \code{super().__init__()} 之后按需调用即可。
+
+\begin{table}[H]
+  \centering
+  \small
+  \caption{\code{Node} 的常用成员}
+  \label{tab:03-02-node-members}
+  \begin{tabularx}{\linewidth}{L{0.30\linewidth}L{0.16\linewidth}Y}
+    \toprule
+    成员方法 & 作用 & 本节要点 \\
+    \midrule
+    \code{declare_parameter(name, default)} & 声明参数并给出默认值 & 同名参数只声明一次；可在启动时用 \code{--ros-args -p name:=value} 覆盖 \\
+    \code{get_parameter(name).value} & 读取参数值 & 在构造函数中读取并校验；本示例的运行中修改在 4.6 节实现 \\
+    \code{create_publisher(msg_type, topic, qos)} & 创建发布者 & 返回的对象要保存到 \code{self._publisher}；第三个参数 10 是深度为 10 的 QoS 简写，策略细节见 4.2 节 \\
+    \code{create_subscription(msg_type, topic, callback, qos)} & 创建订阅者 & 回调只接收一个 \code{msg} 参数；话题通信在 4.1 节展开 \\
+    \code{create_timer(period, callback)} & 创建周期定时器 & \code{period} 的单位是秒；回调何时执行、会不会重入见 3.4 节与 3.5 节 \\
+    \code{get_logger()} & 节点日志 & 用 \code{info()}、\code{warning()}、\code{error()} 替代 \code{print()}；日志同时进入终端、日志文件和 \code{/rosout} \\
+    \code{get_clock().now()} & 读取 ROS 时钟 & 用 \code{.to_msg()} 转为消息时间戳；不要用 \code{time.time()} 代替；仿真时间见 7.1 节 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+话题名要用相对名。"\code{joint_states}" 前面没有 \code{/}，是相对名：节点在默认命名空间下时解析为 \code{/joint_states}，在 \code{/joule0} 命名空间下时解析为 \code{/joule0/joint_states}。这正是第 6.2 节用命名空间隔离多机、多组实验的基础；本节先在默认命名空间下验证。
+
+参数覆盖示例。启动时传入以下参数，无需修改代码即可把发布频率改为 2~Hz：
+
+\begin{BookPanel}{终端\quad 用命令行参数覆盖发布频率}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 run joule0_monitor state_monitor --ros-args \
+  -p publish_rate_hz:=2.0 -p frame_id:=joule0_base_link
+\end{lstlisting}
+\end{BookPanel}
+
+本示例在构造函数中只读取一次 \code{publish_rate_hz}，所以运行中用 \code{ros2 param set} 改它不会改变定时器周期。让参数“在线生效”需要参数修改回调，见 4.6 节。这里先把“启动时配置”这条主线走通。
+
+\subsection{用面向对象封装 Joule~0 状态监测节点}
+\label{sec:03-02-oop}
+
+本节示例的接口契约先定清楚：话题 \code{joint_states} 的类型是 \code{sensor_msgs/msg/JointState}；\code{name} 与 \code{position} 按相同下标一一对应；\code{position} 使用弧度（rad）；\code{header.stamp} 由节点的 ROS 时钟产生；没有采集 \code{velocity}、\code{effort} 时保留为空数组，不用 0 冒充。\code{name} 的顺序是接口契约的一部分：第 5 章的 URDF 和 \code{robot_state_publisher} 依靠关节名匹配模型，顺序错了，RViz2 中的姿态就会错。本书示例按 \code{turret}、\code{boom}、\code{arm}、\code{bucket} 排列；正式接入以设备接口契约与 URDF 为准。
+
+为了让代码有清晰的边界，表~\ref{tab:03-02-roles} 先把各角色拆开：谁定义取数契约，谁提供模拟数据，谁负责 ROS 侧的发布，谁决定注入哪一个数据源。这样分工之后，换真机时只需要增加一个适配器，节点类本身不用改。
+
+\begin{table}[H]
+  \centering
+  \small
+  \caption{状态监测节点的职责划分}
+  \label{tab:03-02-roles}
+  \begin{tabularx}{\linewidth}{L{0.12\linewidth}L{0.34\linewidth}L{0.27\linewidth}Y}
+    \toprule
+    角色 & 实现位置 & 负责 & 不负责 \\
+    \midrule
+    数据源接口 & \code{joint_source.py}：\code{JointSource}（抽象基类） & 定义 \code{read_positions()} 契约 & ROS 通信、消息格式 \\
+    模拟数据源 & \code{joint_source.py}：\code{SimulatedJointSource} & 在无真机时给出可预测的四关节数据 & 真机驱动 \\
+    ROS 节点 & \code{state_monitor_node.py}：\code{Joule0StateMonitor(Node)} & 参数、定时器、消息组装与发布 & 设备寄存器与 SDK 细节 \\
+    启动入口 & \code{state_monitor_node.py}：\code{main()} & 选择数据源、初始化上下文、自旋、异常出口 & 业务逻辑 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+面向对象封装的四条约定。
+
+\begin{enumerate}
+  \item \textbf{单一职责。} \code{Joule0StateMonitor} 只处理“ROS 侧”的工作：定时触发、检查读到的数据、填写消息并发布；读设备是 \code{JointSource} 的事。设备 SDK 变化时只改适配器，ROS 节点不动。
+  \item \textbf{依赖抽象，构造注入。} 节点构造函数接收 \code{source: JointSource}，而不是在类内部写死某个 SDK 对象；\code{main()} 决定注入模拟源还是真机源。这样同一个节点类可以同时用于仿真、单元测试与真机。
+  \item \textbf{状态放实例，常量放模块。} \code{_publisher}、\code{_timer}、\code{_source}、\code{_frame_id} 是实例属性；\code{JOINT_NAMES} 是不可变元组，作为只读模块常量。不要用模块级可变全局变量在回调之间共享状态。
+  \item \textbf{构造不阻塞，回调要短。} 构造里不读设备长循环，回调里不做 \code{sleep}；一次读取只做必要转换、发布和必要的日志。读取失败时记录限频日志并跳过本次发布，不能让异常悄无声息地终止 executor。
+\end{enumerate}
+
+数据源接口与模拟数据源如下，它们不导入 \code{rclpy}，可以脱离 ROS 单独做单元测试。
+
+\begin{BookPanel}{Python\quad 数据源接口与模拟数据源（joule0\_monitor/joint\_source.py）}{joint\_source.py}
+\begin{lstlisting}[style=bookSource]
+from abc import ABC, abstractmethod
+import math
+import time
+
+# 顺序要与第 5 章 URDF 中的关节定义一致；真机接入前按设备接口契约核对。
+JOINT_NAMES = ("turret", "boom", "arm", "bucket")
+
+
+class JointSource(ABC):
+    """Joule 0 关节角数据源接口，返回单位：rad。"""
+
+    @abstractmethod
+    def read_positions(self) -> list[float]:
+        """按 JOINT_NAMES 的顺序返回四个关节角；读取超时可抛 TimeoutError。"""
+
+
+class SimulatedJointSource(JointSource):
+    """仅用于无真机时调通程序的确定性的模拟数据源。"""
+
+    def __init__(self) -> None:
+        self._t0 = time.monotonic()
+
+    def read_positions(self) -> list[float]:
+        t = time.monotonic() - self._t0
+        return [
+            0.05 * math.sin(t),
+            0.04 * math.sin(t + 1.0),
+            0.03 * math.sin(t + 2.0),
+            0.02 * math.sin(t + 3.0),
+        ]
+\end{lstlisting}
+\end{BookPanel}
+
+节点类只关心“在回调里取一次数据、校验、填消息、发布”，具体数值从哪里来说明不了的事交给 \code{source}：
+
+\begin{BookPanel}{Python\quad Joule~0 状态监测节点}{state\_monitor\_node.py}
+\begin{lstlisting}[style=bookSource]
+import math
+
+import rclpy
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
+from sensor_msgs.msg import JointState
+
+from joule0_monitor.joint_source import (
+    JOINT_NAMES,
+    JointSource,
+    SimulatedJointSource,
+)
+
+
+class Joule0StateMonitor(Node):
+    """定时读取关节角并发布 sensor_msgs/JointState 的监测节点。"""
+
+    def __init__(self, source: JointSource) -> None:
+        super().__init__("joule0_state_monitor")
+        self._source = source
+
+        self.declare_parameter("publish_rate_hz", 5.0)
+        self.declare_parameter("frame_id", "base_link")
+        rate = float(self.get_parameter("publish_rate_hz").value)
+        if not math.isfinite(rate) or rate <= 0.0:
+            raise ValueError("publish_rate_hz 必须为正数")
+        self._frame_id = str(self.get_parameter("frame_id").value)
+
+        self._publisher = self.create_publisher(JointState, "joint_states", 10)
+        self._timer = self.create_timer(1.0 / rate, self._on_timer)
+        self.get_logger().info(
+            f"启动 state_monitor：topic=joint_states, rate={rate:g} Hz"
+        )
+
+    def _on_timer(self) -> None:
+        try:
+            positions = self._source.read_positions()
+        except TimeoutError as exc:
+            self.get_logger().warning(
+                f"读取关节角超时：{exc}", throttle_duration_sec=1.0
+            )
+            return
+        if len(positions) != len(JOINT_NAMES):
+            self.get_logger().error(
+                f"关节角数量错误：期望 {len(JOINT_NAMES)}，实际 {len(positions)}"
+            )
+            return
+
+        msg = JointState()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.header.frame_id = self._frame_id
+        msg.name = list(JOINT_NAMES)
+        msg.position = [float(value) for value in positions]
+        self._publisher.publish(msg)
+
+
+def main(args=None) -> None:
+    rclpy.init(args=args)
+    node = Joule0StateMonitor(SimulatedJointSource())
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == "__main__":
+    main()
+\end{lstlisting}
+\end{BookPanel}
+
+\textbf{接线说明。} 真机接入时只改“数据源”：按相同 \code{JointSource} 接口实现一个真机只读适配器，在 \code{main()} 中把 \code{SimulatedJointSource()} 换成它。若 SDK 返回角度制，在适配器里用 \code{math.radians()} 统一转成弧度，不要在消息拼装或下游节点里到处换算。本节先使用模拟源，因为它不访问关节、不发送控制指令，可以安全地验证节点生命周期、话题名称、消息结构与频率。模拟数据必须明确标注为模拟数据，不得当作真机状态提交实验报告。
+
+\begin{boundarybox}[真机接口与运行边界说明：SDK 状态链路与 JointState 的关系]
+平台既有 SDK 状态链路使用话题 \code{jlrobot/lan/robot/state} 与消息类型 \code{jlrobot.RobotStateMsg}，四个角度字段为 \code{turret.angle_deg}、\code{boom.angle_deg}、\code{arm.angle_deg}、\code{bucket.angle_deg}，角度单位为度；域、QoS、零位、角度方向、IMU/耦合角模式和时间戳口径必须以当前 SDK 与设备配置为准。它不是本节直接发布的 \code{sensor_msgs/msg/JointState}。真机适配器只负责只读订阅、角度换算、关节名与顺序映射、时间基准转换；ROS 节点仍通过 \code{JointSource} 接口取数。若 URDF 使用 \code{turret_joint} 等带后缀名称，名称映射也放在适配器或独立名称表中，不能让 \code{JointState.name} 与模型顺序错位。
+\end{boundarybox}
+
+提示：本节示例的时间戳取自发布时刻的 ROS 时钟；模拟源没有自己的采样时间。真实数据源若带采样时间戳，适配器应把它一并返回并用采样时刻填写 \code{header.stamp}，多源时间同步方法在 7.1 节讨论。
+
+\subsection{注册入口、构建与验证}
+\label{sec:03-02-entry}
+
+把节点变成 \code{ros2 run} 可以启动的可执行程序，需要两步：在 \code{package.xml} 中声明运行时依赖；在 \code{setup.py} 的 \code{console_scripts} 中登记入口函数。依赖声明如下。
+
+\begin{BookPanel}{XML\quad package.xml 依赖（节选）}{package.xml}
+\begin{lstlisting}[style=bookSource,language=XML]
+<exec_depend>rclpy</exec_depend>
+<exec_depend>sensor_msgs</exec_depend>
+\end{lstlisting}
+\end{BookPanel}
+
+入口点写在 \code{setup.py} 中，等号左边是可执行文件名，右边是“模块路径:入口函数”。
+
+\begin{BookPanel}{Python\quad setup.py 入口点（节选）}{setup.py}
+\begin{lstlisting}[style=bookSource]
+entry_points={
+    "console_scripts": [
+        "state_monitor = joule0_monitor.state_monitor_node:main",
+    ],
+},
+\end{lstlisting}
+\end{BookPanel}
+
+完成上述两处配置后，在工作空间根目录编译并启动：
+
+\begin{BookPanel}{终端\quad 构建并启动状态监测节点}{Bash}
+\begin{lstlisting}[style=bookCommand]
+cd ~/joule0_ws
+colcon build --packages-select joule0_monitor --symlink-install
+source install/setup.bash
+ros2 run joule0_monitor state_monitor
+\end{lstlisting}
+\end{BookPanel}
+
+需要时先按 2.3 节设置 \code{ROS_DOMAIN_ID} 与域环境。可执行文件名 \code{state_monitor}（\code{ros2 run} 的第二个参数）与节点名 \code{joule0_state_monitor}（\code{Node} 构造函数的参数）是两个不同的概念：前者是程序入口，后者是 ROS 图中的节点名。本示例特意取不同名字，便于区分。
+
+在另一个终端执行表~\ref{tab:03-02-verify} 的命令验证。
+
+\begin{table}[H]
+  \centering
+  \small
+  \caption{运行验证命令与预期结果}
+  \label{tab:03-02-verify}
+  \begin{tabularx}{\linewidth}{L{0.15\linewidth}L{0.39\linewidth}Y}
+    \toprule
+    目的 & 命令 & 预期 \\
+    \midrule
+    看节点 & \code{ros2 node list} & 出现 \code{/joule0_state_monitor} \\
+    看话题与类型 & \code{ros2 topic list -t} & 出现 \code{/joint_states [sensor_msgs/msg/JointState]} \\
+    看发布频率 & \code{ros2 topic hz /joint_states} & 默认约为 5~Hz；用 \code{-p publish_rate_hz:=2.0} 启动时约为 2~Hz \\
+    看一条消息 & \code{ros2 topic echo /joint_states --once} & \code{name} 为 4 个关节名、\code{position} 为 4 个数值；\code{stamp} 非零 \\
+    看参数 & \code{ros2 param get /joule0_state_monitor publish_rate_hz} & 显示默认值 5.0，或命令行覆盖后的实际值 \\
+    看节点信息 & \code{ros2 node info /joule0_state_monitor} & 能看到该节点的发布者 \code{/joint_states} 与参数服务 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+按 Ctrl+C 停止程序；终端应干净退出，不出现 Traceback，\code{ros2 node list} 中该节点随之消失。频率受定时器与系统调度影响，\code{ros2 topic hz} 的读数有轻微波动属正常现象；但数量级和趋势应该与 \code{publish_rate_hz} 一致。
+
+\clearpage
+
+\subsection{常见问题与排查}
+\label{sec:03-02-troubleshooting}
+
+启动和验证阶段最常见的问题集中在入口注册、节点是否进入自旋、话题命名空间与参数传递几类。表~\ref{tab:03-02-troubleshoot} 按“现象—根因—诊断命令—修复措施”列出排查起点。
+
+\begin{troubleshoottable}{状态监测节点的常见问题与排查}{tab:03-02-troubleshoot}
+  \code{ros2 run} 报 “No executable found” & \code{setup.py} 中 \code{console_scripts} 拼写错误，或修改后未重新编译 & \code{ros2 pkg executables joule0_monitor} & 核对拼写，重新 \code{colcon build} 并 \code{source} 环境 \\
+  \code{ros2 node list} 看不到节点 & 未进入 \code{rclpy.spin(node)}；跨机时域号、RMW 或发现范围不一致 & \code{ros2 node list}；\code{ros2 node info /joule0_state_monitor} & 检查 \code{spin} 调用；按 2.3 节核对域、RMW 与发现范围 \\
+  节点可见但 \code{ros2 topic hz} 没数据 & 话题落在其他命名空间；定时回调未触发或未 \code{publish()} & \code{ros2 topic list -t}；\code{ros2 node info /joule0_state_monitor} & 核对话题全名与命名空间；检查 \code{_on_timer} 与 \code{publish()} \\
+  命令行参数没有生效 & \code{rclpy.init} 未传入 \code{args}；参数名不一致；误以为 \code{ros2 param set} 能改定时器周期 & \code{ros2 param get /joule0_state_monitor publish_rate_hz}；\code{ros2 param list /joule0_state_monitor} & 确认 \code{init(args=args)} 与参数名一致；在线生效见 4.6 节 \\
+  日志刷屏 & \code{_on_timer} 中每次都调用 \code{info()} 打印四路数值 & 观察终端输出频率与日志等级 & 仅在启动、状态变化或异常时限频输出，日志分级在 6.3 节 \\
+\end{troubleshoottable}
+
+\subsubsection*{本节小结}
+
+一个 rclpy 节点程序由“初始化上下文—实例化 \code{Node} 子类—\code{rclpy.spin()}—退出”构成；构造函数完成参数与通信对象的装配，定时器回调完成周期性的业务动作。面向对象封装的核心不是把代码写进类，而是把变化隔离：ROS 通信留在 \code{Node} 子类，设备差异留在 \code{JointSource} 适配器，选择哪个数据源由 \code{main()} 注入。这样同一套监测节点才能安全地在模拟源、真机只读源与后续仿真环境之间切换。
+
+\subsection{本节实践}
+\label{sec:03-02-practice}
+
+\begin{enumerate}
+  \item 在 \code{joule0_monitor} 功能包中实现数据源接口 \code{JointSource}、模拟源 \code{SimulatedJointSource} 和节点类 \code{Joule0StateMonitor}，注册 \code{state_monitor} 入口并以默认参数启动。
+  \item 用表~\ref{tab:03-02-verify} 的六条命令完成验收，记录 \code{ros2 topic hz} 的实测值与一条 \code{JointState} 消息；确认 \code{name} 与 \code{position} 数量一致（各 4 个）。
+  \item 用 \code{-p publish_rate_hz:=2.0 -p frame_id:=joule0_base_link} 覆盖参数启动，说明为什么不用修改代码；退出后确认节点消失且终端无 Traceback。
+  \item 将 \code{_on_timer} 中的读取语句改成读取一个长度错误的数据源，观察 error 日志与“不发布坏消息”的行为；恢复模拟源。
+  \item 选做：向教师确认 Joule~0 的只读状态接口后，新增 \code{Joule0SdkSource(JointSource)} 并在 \code{main()} 中替换模拟源；仅读取、不发送任何运动指令。若 SDK 为角度制，在适配器内完成 \code{math.radians()} 转换。
+\end{enumerate}
+
+验收要点：节点能启动、能干净退出；话题类型与名称正确；频率可由启动参数配置；\code{stamp} 来自 ROS 时钟；\code{JointSource} 不含 \code{import rclpy}，可以脱离 ROS 运行单元测试；模拟源与真机源可替换且节点类无需改动。
+
+\subsubsection*{思考与练习}
+
+\begin{enumerate}
+  \item 为什么 \code{super().__init__()} 必须在所有 \code{create_*()}、\code{declare_parameter()} 之前调用？漏掉它会怎样？
+  \item 本节的 \code{main()} 为什么要在 \code{finally} 中调用 \code{node.destroy_node()} 与 \code{rclpy.try_shutdown()}？若这里直接调用 \code{rclpy.shutdown()}，在外部请求关闭时可能遇到什么问题？为什么还要捕获 \code{ExternalShutdownException}？
+  \item 若不修改 \code{Joule0StateMonitor} 就要切换到真机数据源，应改动 \code{JointSource} 接口、适配器、\code{main()} 中的哪些位置？若 SDK 返回角度制或带有自己的采样时间戳，应在哪一层处理？
+  \item 运行中执行 \code{ros2 param set /joule0_state_monitor publish_rate_hz 2.0} 后，当前示例的发布频率会变吗？为什么？要让新频率在线生效，需要补充什么机制（参见 4.6 节）？
+  \item 若把 \code{self.get_logger().info(...)} 放进 \code{_on_timer} 的每次调用中，会发生什么？请给出一种限频或条件输出方案。
+  \item 为什么 \code{msg.name} 的顺序也属于接口契约？如果它与第 5 章 URDF 的关节顺序不一致，RViz2 中可能出现什么现象？
+\end{enumerate}
