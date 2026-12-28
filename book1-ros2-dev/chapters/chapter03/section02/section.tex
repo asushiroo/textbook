@@ -17,7 +17,7 @@
 \subsection{rclpy 程序的生命周期：先装配，再自旋}
 \label{sec:03-02-lifecycle}
 
-每个 rclpy 程序都遵循同一条主线：初始化上下文 $\rightarrow$ 创建节点 $\rightarrow$ 自旋 $\rightarrow$ 退出。Lyrical 官方教程用 \code{with rclpy.init(...)} 管理上下文，并用 \code{ExternalShutdownException} 处理外部关闭。最小骨架如下。
+每个 rclpy 程序都遵循同一条主线：初始化上下文 $\rightarrow$ 创建节点 $\rightarrow$ 自旋 $\rightarrow$ 退出。ROS~2 Jazzy 的官方教程使用 \code{rclpy.init(args=args)} 初始化、\code{rclpy.spin(node)} 自旋，退出时销毁节点并调用 \code{rclpy.try_shutdown()}；同时捕获 \code{KeyboardInterrupt} 与 \code{ExternalShutdownException} 处理中断。最小骨架如下。
 
 \begin{BookPanel}{Python\quad 最小 rclpy 节点骨架}{minimal\_node.py}
 \begin{lstlisting}[style=bookSource]
@@ -32,12 +32,15 @@ class MinimalNode(Node):
 
 
 def main(args=None) -> None:
+    rclpy.init(args=args)
+    node = MinimalNode()
     try:
-        with rclpy.init(args=args):
-            node = MinimalNode()
-            rclpy.spin(node)
+        rclpy.spin(node)
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
 
 
 if __name__ == "__main__":
@@ -51,7 +54,7 @@ if __name__ == "__main__":
   \item \code{rclpy.init(args=args)}：初始化 ROS~2 上下文，并解析 \code{--ros-args} 等 ROS 专用参数。把 \code{main} 的 \code{args} 传进来，后面的 \texttt{-p 参数:=值} 覆盖才能生效。
   \item 实例化 \code{Node} 子类：\code{super().__init__("minimal_node")} 向 ROS 图注册节点名。必须最先调用，此后才能使用 \code{create_publisher()}、\code{declare_parameter()} 等成员方法。
   \item \code{rclpy.spin(node)}：阻塞等待并分派该节点的回调——定时器、订阅、服务、动作、参数事件都在这里被处理。程序不需要自己写 \code{while True} 来“转圈”。
-  \item \sloppy 退出：按 Ctrl+C 通常触发 \code{KeyboardInterrupt}；若是外部请求关闭，则可能出现 \code{ExternalShutdownException}。\code{with} 块保证正常与异常路径上上下文都能关闭。早期教程中的 \code{try/finally} 手工写法（先销毁节点再调用 \code{rclpy.shutdown()}）思想相同；本节统一采用 Lyrical 文档的上下文管理器写法。
+  \item \sloppy 退出：按 Ctrl+C 通常触发 \code{KeyboardInterrupt}；若是外部请求关闭，则可能出现 \code{ExternalShutdownException}。Jazzy 中 \code{rclpy.init()} 返回 \code{None}，不能写成 \code{with rclpy.init(...):}；示例因此在 \code{finally} 中显式销毁节点并调用 \code{rclpy.try_shutdown()}，保证正常与异常路径上都能释放资源。\code{try_shutdown()} 在上下文已经关闭时会安全返回，不会重复关闭报错。
 \end{enumerate}
 
 需要特别注意的是，不要在 \code{__init__} 里写 \code{while True}、\code{time.sleep()} 长循环或无限等待设备。那样构造永远不返回，\code{rclpy.spin(node)} 永远到不了，订阅、参数和关闭信号都无法处理。构造只做一次性装配；周期性的工作交给 3.4 节的定时器回调。
@@ -241,12 +244,15 @@ class Joule0StateMonitor(Node):
 
 
 def main(args=None) -> None:
+    rclpy.init(args=args)
+    node = Joule0StateMonitor(SimulatedJointSource())
     try:
-        with rclpy.init(args=args):
-            node = Joule0StateMonitor(SimulatedJointSource())
-            rclpy.spin(node)
+        rclpy.spin(node)
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
 
 
 if __name__ == "__main__":
@@ -358,7 +364,7 @@ ros2 run joule0_monitor state_monitor
 
 \begin{enumerate}
   \item 为什么 \code{super().__init__()} 必须在所有 \code{create_*()}、\code{declare_parameter()} 之前调用？漏掉它会怎样？
-  \item 相比手写 \code{rclpy.init()}/\code{rclpy.shutdown()}，Lyrical 教程的 \code{with rclpy.init(args=args):} 有什么好处？为什么还要捕获 \code{ExternalShutdownException}？
+  \item 本节的 \code{main()} 为什么要在 \code{finally} 中调用 \code{node.destroy_node()} 与 \code{rclpy.try_shutdown()}？若这里直接调用 \code{rclpy.shutdown()}，在外部请求关闭时可能遇到什么问题？为什么还要捕获 \code{ExternalShutdownException}？
   \item 若不修改 \code{Joule0StateMonitor} 就要切换到真机数据源，应改动 \code{JointSource} 接口、适配器、\code{main()} 中的哪些位置？若 SDK 返回角度制或带有自己的采样时间戳，应在哪一层处理？
   \item 运行中执行 \code{ros2 param set /joule0_state_monitor publish_rate_hz 2.0} 后，当前示例的发布频率会变吗？为什么？要让新频率在线生效，需要补充什么机制（参见 4.6 节）？
   \item 若把 \code{self.get_logger().info(...)} 放进 \code{_on_timer} 的每次调用中，会发生什么？请给出一种限频或条件输出方案。
