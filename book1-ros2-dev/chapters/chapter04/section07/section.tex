@@ -1,0 +1,460 @@
+\clearpage
+\section{通信方式选型指南与频率/延迟实测}
+\label{sec:04-07}
+\begingroup
+\tcbset{joule code panel/.append style={unbreakable}}
+
+装车时，司机看到铲斗还没到车厢边缘，旁边的观察员却说已经到了。监视器上的轨迹很连贯，每秒更新 20 次。凭这一个数，能判断司机看到的是多久以前的位置吗？
+
+第 4.6 节结束时，我们想把转向过程画成曲线。现在给小海龟接上两台模拟记录仪，看看同一次运动怎样留下两条更新一样快、位置却对不齐的记录。
+
+\subsection{实验准备与环境核验}
+
+\paragraph{（1）先问接收端需要什么}
+记录员只想画出轨迹，按下开始键以后，每来一个位置就添一个点。若把这件事做成查询服务，记录员得自己决定何时问下一次。问得慢会漏过转弯处的细节，问得快又可能连续取到同一份记录。让仿真器持续发布位姿，记录员只需订阅，旁边的显示程序也能同时接收。
+
+换一个要求。操作员按一下复位键，希望知道仿真器有没有应答。即使画面中恰好有只小海龟停在中央，也无法由这一帧推断刚才的请求已得到处理。这次需要把答复和那一次请求对应起来。
+
+\begin{table}[H]
+\centering
+\caption{从操作者需要的答复选择通信方式}
+\label{tab:04-07-choice}
+\begin{tabularx}{\linewidth}{@{}l l Y@{}}
+\toprule
+操作 & 选择 & 接收端据以判断的内容 \\
+\midrule
+连续画出轨迹 & 话题 & 订阅 \code{/turtle1/pose}，逐次取得位姿 \\
+恢复初始场景 & 服务 & 调用 \code{/reset}，等待这次请求的响应 \\
+转向指定角度 & 动作 & 查看剩余角度，必要时请求取消，再查终态 \\
+调整取消门槛 & 参数 & 在 \code{/turn_lab} 上读写 \code{cancel_at}，确认下轮取值 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+表~\ref{tab:04-07-choice} 的后两行容易混淆。把门槛改为 $2.5$ rad，静止的小海龟仍停在原处。只有提交转向目标，它才开始转动。反过来，向同一个动作服务器先后发送两个不同的目标，也无需每次都改参数。
+
+\paragraph{（2）把同一条记录认出来}
+假设每隔 50 ms 写一张卡片，写完就复印一份。原件立即交给甲，复印件在桌上放两个周期再交给乙。到 100 ms 时，甲拿到第 3 张，乙刚拿到第 1 张。此后两人都每隔 50 ms 收一张。要算乙等了多久，要对照哪两个时刻？
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1.85cm,y=1cm,font=\small]
+\foreach \i in {0,...,5}{
+  \draw[dashed,structurecolor!30] (\i,0.15)--(\i,-2.35);
+  \node[above] at (\i,.15){\pgfmathparse{int(50*\i)}\pgfmathresult};
+}
+\node[left] at (-.4,.42){时间（ms）};
+\node[left] at (-.4,-.45){直接发};
+\node[left] at (-.4,-1.93){等两拍};
+\foreach \i in {0,...,3}{
+  \draw[->,>=stealth,thick,main] (\i+.18,-.65)--(\i+1.82,-1.72);
+  \pgfmathtruncatemacro{\num}{\i+1}
+  \node[draw=structurecolor,fill=structurecolor!7,rounded corners=2pt] at (\i,-.45){\num};
+  \node[draw=main,fill=main!7,rounded corners=2pt] at (\i+2,-1.93){\num};
+}
+\draw[very thick,structurecolor!65,rounded corners=3pt] (1.70,-.12) rectangle (2.30,-2.26);
+\end{tikzpicture}
+\caption{四条记录的发布时刻示意。斜箭头连接同一条记录，竖框圈出同一时刻}
+\label{fig:04-07-ticks}
+\end{figure}
+
+\clearpage
+沿图~\ref{fig:04-07-ticks} 的第一条斜箭头看，第 1 张卡片从写好到交给乙，单在桌上就等了 100 ms。沿竖框看，第 3 张和第 1 张同时交出，记录的却是两个时刻的位置。前一种比法用来追踪同一条消息，后一种比法用来解释两幅画面为什么对不齐。
+
+\begin{definition}{接收频率与记录延迟}{04-07-timing}
+在一段观测时间内，接收频率描述订阅端平均每秒收到多少条消息。本节把采样节点给一条位置记录加上时间戳，到接收节点开始处理这条记录之间的时间称为该条记录的延迟。
+\end{definition}
+
+\paragraph{同一段时间，怎样算两个量}
+设同一路收到 $N$ 条消息，第 $i$ 条的记录时刻为 $s_i$，接收时刻为 $r_i$。各时刻都以秒计，作差的两个时刻须使用相同的时间基准。只要 $N\geq 2$ 且首尾时刻不同，就可以计算
+\[
+ f=\frac{N-1}{r_N-r_1},\qquad d_i=r_i-s_i,\qquad
+ \bar d=\frac{1}{N}\sum_{i=1}^{N}d_i .
+\]
+频率看的是接收时刻之间的间隔。若每条消息都晚到 $0.1$ 秒，分母的首尾两项同时增加 $0.1$，相减后这部分恰好抵消。算延迟时，记录时刻没变，每一项就都多了 $0.1$ 秒。
+
+\begin{example}[为什么收到 61 条只算 60 个间隔]
+第一条在计时起点到达，第 61 条在第 3 秒到达。接收频率是多少？如果小海龟沿 $x$ 轴正向匀速前进，每秒走 1 个仿真坐标单位，晚 100 ms 看到的位置大约落后多少？
+\end{example}
+\begin{solution}
+从第 1 条到第 2 条才走完第一个间隔，因此 $f=(61-1)/3=20$ Hz。按 $x$ 方向速度估算，位置相差约 $1\times0.1=0.1$ 个坐标单位。若小海龟一直静止，哪怕延迟仍有 100 ms，两份坐标也完全可能相同。
+\end{solution}
+
+\paragraph{只看平均数还会漏掉什么}
+再看两组接收时刻，单位均为毫秒。甲在 $0,50,100,150,200$ 收到五条消息，乙在 $0,10,100,110,200$ 收到五条。两组频率都是 $4/0.2=20$ Hz。甲每次都等 50 ms，乙却要交替等待 10 ms 和 90 ms。若显示程序每隔 50 ms 取一次最新位置，乙有时只能重复上一帧。
+
+所以，想知道屏幕为何忽快忽慢，可以先查相邻接收间隔的最小值和最大值。想知道画面为何始终落后，还得知道每条记录在何时写下。接下来我们分别做这两项检查。
+
+\clearpage
+\paragraph{（3）确定从哪里开始计时}
+第 4.3 节读过的 \code{turtlesim/msg/Pose} 给出了位置、朝向和速度，里面没有采样时间戳。只看这一条消息，接收端能记下自己何时收到它，却无从知道仿真器在哪一刻产生了它。我们在中途加一个采样节点，从这个节点开始计时。
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,font=\small,
+box/.style={draw=structurecolor,fill=structurecolor!4,rounded corners=2pt,align=center,minimum height=.95cm,minimum width=2.35cm},
+arr/.style={->,>=stealth,thick,main}]
+\node[box] (sim) at (0,0){仿真器};
+\node[box] (s) at (4.25,0){采样节点\\写入 $s_i$};
+\node[box] (r) at (11,0){接收节点\\读出 $r_i$};
+\draw[arr] (sim.east)--node[above]{位姿}(s.west);
+\draw[arr] (s.north) -- ++(0,.58) -| (r.north);
+\node[above] at (7.62,1.1){直接发出};
+\node[box,minimum height=.7cm,draw=main] (q) at (7.62,-1.12){暂存 $k$ 个周期};
+\draw[arr] (4.90,-.48) |- (q.west);
+\draw[arr] (q.east) -| (r.south);
+\draw[arr] (3.60,-.48) -- (3.60,-1.95) -| (sim.south);
+\node[below] at (2.12,-1.95){限幅后的速度指令};
+\end{tikzpicture}
+\caption{同一份带时间戳的位置记录经两条话题送到接收节点}
+\label{fig:04-07-path}
+\end{figure}
+
+图~\ref{fig:04-07-path} 中，采样节点每隔 50 ms 取出最近收到的位置，把 $x$、$y$ 写进 \code{geometry_msgs/msg/PointStamped}，在 \code{header.stamp} 中记下此刻。两路共用这份记录。若在暂存后重新盖一个时间戳，最想测出的等待时间就被抹掉了。
+
+\begin{BookPanel}{接收一条记录时，分别读两个时钟}{experiment.py（节选）}
+\begin{lstlisting}[style=bookSource]
+arrival = monotonic_ns()
+now = sink.get_clock().now()
+stamp = Time.from_msg(msg.header.stamp)
+delay_ms = (now - stamp).nanoseconds / 1e6
+\end{lstlisting}
+\end{BookPanel}
+
+第一行记下接收时刻，用于求相邻或首尾两次接收的间隔。后三行把节点当前时间与消息中的时间戳相减，再将纳秒换算成毫秒。若直接用第一行的 \code{arrival} 减去消息时间戳，即使单位都是纳秒，也会因为两个时钟起点不同而失去意义。
+
+两个节点运行在同一台主机的同一个进程中，共用一个单线程执行器。程序用默认的节点时钟计算每条记录的延迟，用单调时钟计算首尾接收间隔。实验期间保持系统时钟稳定，关闭仿真时间。这里测得的延迟包含程序暂存、消息传递和回调等待，仿真器产生位姿到采样节点写入时间戳这一段在计时范围之外。
+
+\paragraph{（4）准备两个终端}
+使用 Ubuntu 24.04 和 ROS 2 Jazzy。关闭前一节的仿真器和转向节点。确认配套项目根目录 \code{ros2_ws} 下有 \code{src/timing_lab} 和第 4.5 节的 \code{src/action_lab}。打开两个 Bash 终端，分别进入 \code{ros2_ws}，先在两边执行同一组命令。
+
+\begin{BookPanel}{终端 A、B\quad 限制在本机发现节点}{Bash}
+\begin{lstlisting}[style=bookCommand]
+source /opt/ros/jazzy/setup.bash
+export ROS_DOMAIN_ID=51
+export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+unset ROS_STATIC_PEERS
+echo "$ROS_DISTRO $ROS_DOMAIN_ID"
+ros2 node list
+\end{lstlisting}
+\end{BookPanel}
+
+\clearpage
+两边都应显示 \code{jazzy 51}。如果已经列出节点，先查明来源。也可以换用一个空闲域号，两个终端一起改，确认列表为空再启动仿真器。
+
+\begin{BookPanel}{终端 A\quad 启动小海龟，保留这个窗口}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 run turtlesim turtlesim_node
+\end{lstlisting}
+\end{BookPanel}
+
+小海龟应停在窗口中央，头朝右。A 保持运行，后面的命令都在 B 执行。先在 B 构建实验程序，构建成功再加载工作空间。
+\begin{BookPanel}{终端 B\quad 连同定姿程序一起构建}{Bash}
+\begin{lstlisting}[style=bookCommand]
+colcon build --packages-up-to timing_lab \
+  --cmake-args -DPython3_EXECUTABLE=/usr/bin/python3
+source install/local_setup.bash
+ros2 pkg executables timing_lab
+\end{lstlisting}
+\end{BookPanel}
+
+\code{--packages-up-to} 会带上工作空间内声明的依赖包。本次构建了两个包。最后一行命令应列出 \code{timing_lab experiment} 和 \code{timing_lab home}，前者负责测量，后者串起复位和定姿。若提示找不到 \code{install/local_setup.bash}，先检查当前目录和构建结果。
+
+\subsection{分阶段实验步骤}
+\paragraph{（1）小海龟没动，位姿消息还在发吗}
+先按本节末尾表~\ref{tab:04-07-safety} 核对前两项，暂不发速度指令。观察窗口中的小海龟，再在 B 中读一条位姿，随后测量同一话题的接收频率。
+\begin{BookPanel}{终端 B\quad 先取一条，再连续计时}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic echo /turtle1/pose --once
+ros2 topic hz /turtle1/pose
+\end{lstlisting}
+\end{BookPanel}
+
+看到几组统计值后，在 B 按 \code{Ctrl+C} 停止测频，A 继续运行。下面是一次测频的首行提示和最后一组统计。
+\begin{BookPanel}{终端 B\quad 测频输出节选}{终端}
+\begin{lstlisting}[style=bookOutput]
+WARNING: topic [/turtle1/pose] does not appear to be published yet
+average rate: 62.496
+    min: 0.015s max: 0.017s std dev: 0.00051s window: 631
+\end{lstlisting}
+\end{BookPanel}
+
+第一行提示命令启动时还没发现发布者。先等几秒。如果后面已有统计值，说明此时已在接收消息。若一直没有数据，在 B 按 \code{Ctrl+C}，执行 \code{ros2 topic info /turtle1/pose}。若找不到话题或发布者数为零，检查 A 中的仿真器和两边的域号。
+
+小海龟的线速度和角速度都是零，位姿仍以约 62.5 Hz 到达，平均间隔约 16 ms。这次统计了 631 个间隔，最短 15 ms，最长 17 ms，标准差为 0.51 ms。下一步的两路记录由采样节点每隔 50 ms 生成一次，先估计它们的频率。
+
+\clearpage
+\paragraph{（2）让一份位置记录多等两个周期}
+在 B 中定义一个 Bash 函数，把复位和测量连起来。输入右花括号后没有输出是正常的，最后一行才启动测量。
+\begin{BookPanel}{终端 B\quad 复位成功后运行一轮}{Bash}
+\begin{lstlisting}[style=bookCommand]
+measure_pose() {
+  ros2 service call /reset std_srvs/srv/Empty '{}' &&
+    ros2 run timing_lab experiment "$1"
+}
+measure_pose 2
+\end{lstlisting}
+\end{BookPanel}
+
+这里的 \code{2} 由函数传给程序，表示暂存两个采样周期。观察小海龟向右走了多远。窗口里只有一只小海龟，也只有一条轨迹，两路记录都取自这次运动。
+\begin{BookPanel}{测量程序\quad 省略复位服务的应答}{终端}
+\begin{lstlisting}[style=bookOutput]
+lag=2 requested=1.6 limited=1.0
+direct n=61 span=3.0001s rate=20.00Hz mean=0.334ms
+held n=61 span=2.9999s rate=20.00Hz mean=100.396ms
+median_dx=0.096 stopped=0.0
+\end{lstlisting}
+\end{BookPanel}
+
+本轮读数对应的两条话题分别为 \code{/timing/direct} 和 \code{/timing/held}。第一行给出请求速度和实际下发的速度。程序把直线速度限制在每秒 $-1.0$ 到 $1.0$ 个仿真坐标单位之间。打开 \code{src/timing_lab/experiment.py}，先看 \code{measure} 函数和它里面的定时器回调 \code{step}。
+\begin{BookPanel}{限幅与停车}{experiment.py（节选）}
+\begin{lstlisting}[style=bookSource]
+drive = Twist()
+requested, limit = 1.6, 1.0
+drive.linear.x = max(-limit, min(requested, limit))
+# Inside step()
+cmd.publish(drive if tick < N - 1 else Twist())
+\end{lstlisting}
+\end{BookPanel}
+
+内层的 \code{min} 截去过大的正向速度，外层的 \code{max} 限制反向速度。计数从 0 开始，前 60 次发出限幅指令，第 61 次发出零速度。等到暂存的记录也发完，程序再发一次零速度，并检查随后收到的位姿。末行的 \code{stopped} 给出这时读到的线速度。
+\begin{BookPanel}{终端 B\quad 独立核对停车位置和速度}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic echo /turtle1/pose --once
+\end{lstlisting}
+\end{BookPanel}
+
+\begin{figure}[H]
+\centering
+\begin{minipage}{.33\linewidth}
+\includegraphics[width=\linewidth]{chapters/chapter04/images/ch04_s07_line.png}
+\end{minipage}\hfill
+\begin{minipage}{.62\linewidth}
+\small 本次读到 $x=8.5524$，$y=5.5444$，两个速度均为零。横坐标增加约 $3.008$，接近限幅后行驶 3 秒的估计值 $1.0\times3=3.0$。若按请求值算，结果会是 $4.8$。
+\end{minipage}
+\caption{限幅直行后的轨迹与停车位置}
+\label{fig:04-07-line}
+\end{figure}
+
+\clearpage
+\paragraph{（3）找出多出的 100 ms}
+再读刚才的中间两行。\code{direct} 和 \code{held} 各收到 61 条，首尾跨度 \code{span} 都约为 3 秒。两路平均延迟 \code{mean} 相差 $100.396-0.334=100.062$ ms。这段时间花在了哪里？
+
+\begin{BookPanel}{每一拍取出一条旧记录}{experiment.py（节选）}
+\begin{lstlisting}[style=bookSource]
+if tick < N:
+    msg = PointStamped()
+    msg.header.frame_id = 'world'
+    msg.point.x, msg.point.y = latest[1].x, latest[1].y
+    msg.header.stamp = source.get_clock().now().to_msg()
+    publishers['direct'].publish(msg)
+    queue.append(msg)
+    cmd.publish(drive if tick < N - 1 else Twist())
+if tick >= lag:
+    old = queue.popleft()
+    publishers['held'].publish(old)
+    if tick < N:
+        gaps.append(msg.point.x - old.point.x)
+\end{lstlisting}
+\end{BookPanel}
+
+\code{queue} 是程序维护的先进先出队列，和第 4.2 节中通信中间件管理的历史队列分开。第 0、1 拍只往队尾放记录。第 2 拍放入第 3 条，随后从队首取出第 1 条。此后每拍进一条、出一条。采样结束后，定时器再运行两拍，把最后两条也发完。
+
+\begin{table}[H]
+\centering
+\caption{等待两拍时队列的变化，方括号中从左到右为队首到队尾}
+\label{tab:04-07-queue}
+\begin{tabularx}{\linewidth}{@{}lYYYY@{}}
+\toprule
+拍号 & 直接发出 & 暂存后发出 & 本拍结束时队列 & 能否比较位置 \\
+\midrule
+0 & 第 1 条 & 无 & $[1]$ & 否 \\
+1 & 第 2 条 & 无 & $[1,2]$ & 否 \\
+2 & 第 3 条 & 第 1 条 & $[2,3]$ & 能 \\
+60 & 第 61 条 & 第 59 条 & $[60,61]$ & 能 \\
+61 & 无 & 第 60 条 & $[61]$ & 否 \\
+62 & 无 & 第 61 条 & 空 & 否 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+对照表~\ref{tab:04-07-queue}，两路从第 2 拍到第 60 拍共有 59 次同拍比较。程序在发送端把当拍新旧记录的横坐标相减，取这些差值的中位数，得到 \code{median_dx=0.096}。如果改为按同一时间戳配对，两路拿到的是同一份位置，横坐标差应为零。
+
+程序会逐项核对两列时间戳。若出现 \code{stamp mismatch}，先用 \code{ros2 node list} 检查是否有另一组采样程序同时运行。仅凭两列长度相同，还不能断定记录一一对应。
+
+\clearpage
+\paragraph{（4）去掉等待，再逐拍加回来}
+如果延迟主要来自暂存，去掉暂存后，两路平均延迟应该接近。每增加一拍，延迟应多出约 50 ms。先写下你对三拍时位置差的估计，再在同一个 B 窗口依次运行。
+\begin{BookPanel}{终端 B\quad 保持采样周期、速度与起点不变}{Bash}
+\begin{lstlisting}[style=bookCommand]
+measure_pose 0
+measure_pose 1
+measure_pose 3
+measure_pose 2
+\end{lstlisting}
+\end{BookPanel}
+
+每轮都会清除上一轮轨迹，等上一条命令运行结束再开始下一轮。最后恢复两拍，看看第一次的结果能否重现。
+
+\begin{table}[H]
+\centering
+\caption{五轮实测结果。两路各收到 61 条，接收频率均为 20.00 Hz}
+\label{tab:04-07-results}
+\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}ccrrrr@{}}
+\toprule
+轮次 & 等待拍数 & 直发均值（ms） & 暂存均值（ms） & 延迟差（ms） & 位置差中位数 \\
+\midrule
+1 & 2 & 0.334 & 100.396 & 100.062 & 0.096 \\
+2 & 0 & 0.294 & 0.355 & 0.061 & 0.000 \\
+3 & 1 & 0.298 & 50.346 & 50.048 & 0.048 \\
+4 & 3 & 0.338 & 150.417 & 150.079 & 0.144 \\
+5 & 2 & 0.358 & 100.423 & 100.065 & 0.096 \\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=2.65cm,y=.020cm,font=\small]
+\draw[->] (0,0)--(3.55,0) node[right]{拍数};
+\draw[->] (0,0)--(0,187) node[right]{平均延迟（ms）};
+\foreach \v in {50,100,150}{\draw[structurecolor!18] (0,\v)--(3.2,\v);\node[left] at (0,\v){\v};}
+\foreach \k in {0,1,2,3}{\node[below] at (\k,-4){\k};}
+\draw[main,very thick] (0,.355)--(1,50.346)--(2,100.396)--(3,150.417);
+\foreach \x/\y in {0/.355,1/50.346,2/100.396,3/150.417}
+  \fill[main] (\x,\y) circle (2.4pt);
+\draw[structurecolor,thick,dashed] (0,.294)--(1,.298)--(2,.334)--(3,.338);
+\foreach \x/\y in {0/.294,1/.298,2/.334,3/.338}{\draw[structurecolor,thick] (\x,\y) circle (3.4pt);}
+\node[main,above left] at (2.8,140){暂存后发出};
+\node[structurecolor,above] at (2.5,4){直接发出};
+\end{tikzpicture}
+\caption{前四轮按等待拍数重排，零拍时两路的点几乎重合}
+\label{fig:04-07-delay}
+\end{figure}
+
+表~\ref{tab:04-07-results} 的延迟差用暂存均值减去直发均值。零拍时两路回调先后执行，仍差 $0.061$ ms。沿图~\ref{fig:04-07-delay} 看，每多等一拍，暂存一路的平均延迟就增加约 50 ms。恢复两拍后，延迟差回到 $100.065$ ms，与首轮仅差 $0.003$ ms。主动等待的时间也算在内，不能把这 100 ms 全归给网络。
+
+\paragraph{为什么位置差是 0.096}
+图~\ref{fig:04-07-line} 中只有一条轨迹。原始位姿约每 16 ms 更新一次，采样节点每 50 ms 读取最近的一条。相隔两拍取出的两个位置若相差六次更新，按每秒 1 个单位计算，差值便是 $6\times0.016=0.096$。采样与更新并不总是对齐，换一次运行，差值也可能变化。
+
+\clearpage
+\paragraph{（5）把复位和定姿交给同一条命令}
+小海龟停在窗口右侧。现在想让它回到中央，再转到 $3.0$ rad。先调用复位服务，收到响应后再提交转向目标。若等了半秒仍未转完，怎样知道它停下来了？
+
+打开 \code{src/timing_lab/home.bash}。脚本先检查模式，下面两行把第 4.4 节和第 4.5 节的操作接起来。
+\begin{BookPanel}{复位与定姿\quad home.bash（节选）}{Bash}
+\begin{lstlisting}[style=bookCommand]
+timeout 8s ros2 service call /reset std_srvs/srv/Empty '{}'
+exec ros2 run action_lab experiment "$1"
+\end{lstlisting}
+\end{BookPanel}
+
+脚本启用了 \code{set -e}。第一行若超时或执行失败，脚本就退出，第二行不会提交目标。8 秒限制的是服务命令的等待时间。第二行启动动作客户端，它另有自己的计时和取消逻辑。两段操作共用一个入口，仍可分别判断哪一步出了问题。
+
+\begin{BookPanel}{终端 B\quad 先试超时取消，再让动作正常完成}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 run timing_lab home timeout
+ros2 topic echo /turtle1/pose --once
+ros2 run timing_lab home finish
+ros2 topic echo /turtle1/pose --once
+\end{lstlisting}
+\end{BookPanel}
+
+每条定姿命令都先复位，等命令结束再查询位姿。记下第一轮的朝向再做第二轮，下一次复位会改变现场。下面只摘录两次客户端输出的末尾。
+\begin{BookPanel}{动作客户端\quad 第一轮和第二轮的末尾记录}{终端}
+\begin{lstlisting}[style=bookOutput]
+deadline
+cancel accepted=True
+status=CANCELED
+delta=-0.512
+theta=0.528 max_abs_w=0.000
+
+status=SUCCEEDED
+delta=-2.992
+theta=2.992 max_abs_w=0.000
+\end{lstlisting}
+\end{BookPanel}
+
+第一轮中，\code{deadline} 表示等待已达 0.5 秒，客户端请求取消。\code{cancel accepted=True} 表示服务器接受了请求，\code{CANCELED} 是这次目标的终态。最后一行来自位姿话题，程序取了五条记录，角速度绝对值的最大值为零。读到这里，才有观测依据说小海龟已经停下。
+
+第二轮输出中，\code{delta} 和 \code{theta} 的符号相反。前者是这个仿真器返回的起始朝向相对于结束朝向的角差，本轮为 $0-2.992=-2.992$ rad。要核对小海龟最后朝向哪里，读位姿消息里的 \code{theta}。
+
+第二轮也停了，终态却是 \code{SUCCEEDED}。若只看角速度，两次停车无法区分。反过来，只看复位服务的空响应，连转向任务是否已经开始都判断不了。
+
+\clearpage
+\paragraph{（6）由反馈决定何时取消}
+还记得第 4.6 节的门槛吗？这一轮使用第 4.5 节客户端内置的 $2.0$ rad 门槛。先估计从零开始转到哪里会发出取消请求，再执行最后一轮。
+\begin{BookPanel}{终端 B\quad 按剩余角度取消，随后独立查看位姿}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 run timing_lab home cancel
+ros2 topic echo /turtle1/pose --once
+\end{lstlisting}
+\end{BookPanel}
+
+\begin{BookPanel}{动作客户端\quad 本轮决定取消时的反馈与最终读数}{终端}
+\begin{lstlisting}[style=bookOutput]
+threshold=1.992
+cancel accepted=True
+status=CANCELED
+delta=-1.008
+theta=1.024 max_abs_w=0.000
+\end{lstlisting}
+\end{BookPanel}
+
+从目标角减去反馈余量，得到 $3.000-1.992=1.008$ rad。随后从位姿话题读到 $1.024$ rad。两次观测相差 $0.016$ rad，这个差值反映了从产生反馈到观测到停转之间的角度变化。仅凭这两个数，无法单独算出取消请求的传输时间。
+
+\begin{figure}[H]
+\centering
+\foreach \mode/\desc/\thetaVal in {timeout/超时取消/0.528,finish/正常完成/2.992,cancel/按反馈取消/1.024}{%
+\begin{minipage}[t]{.32\linewidth}
+\centering
+\includegraphics[width=.77\linewidth]{chapters/chapter04/images/ch04_s07_\mode.png}\\[3pt]
+\small \desc\\$\theta=\thetaVal$ rad
+\end{minipage}}
+\caption{三次复位后从相同朝向出发，图中为停转时的仿真窗口局部}
+\label{fig:04-07-headings}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\caption{三种模式下的结束原因与独立位姿查询结果}
+\label{tab:04-07-outcome}
+\small
+\begin{tabularx}{\linewidth}{@{}lYlrr@{}}
+\toprule
+模式 & 结束依据 & 动作终态 & 朝向（rad） & 角速度（rad/s） \\
+\midrule
+\code{timeout} & 等待达到 0.5 秒 & \code{CANCELED} & 0.528 & 0.0 \\
+\code{finish} & 到达目标附近 & \code{SUCCEEDED} & 2.992 & 0.0 \\
+\code{cancel} & 余量降至 1.992 rad & \code{CANCELED} & 1.024 & 0.0 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+图~\ref{fig:04-07-headings} 中，三只小海龟的位置都在中央。对照表~\ref{tab:04-07-outcome}，只有中间一轮正常完成，停止朝向与目标相差 $0.008$ rad。左右两轮终态相同，却停在不同朝向。要区分这两种取消，回到客户端日志里找 \code{deadline} 或 \code{threshold}。
+
+\clearpage
+
+\subsection{实验室安全检查清单}
+第一次运行前先核对前两项，直线行驶和定姿结束后再分别核对后两项。本节所有速度、时间和角度均用于小海龟仿真。
+
+\begin{safetychecktable}{小海龟通信实验的运行与退出检查}{tab:04-07-safety}
+1 & 通信范围 & 两个终端使用同一空闲域，仅在本机发现节点，未连接外部设备。 & \chkbox \\
+2 & 指令来源 & 已退出键盘遥控和旧控制程序，只有本轮程序向小海龟发出运动指令。 & \chkbox \\
+3 & 直线停车 & 已核对限幅值和末次位姿。若提示位姿过期或样本不足，舍弃本轮，恢复仿真后再测。 & \chkbox \\
+4 & 定姿结束 & 已取得动作终态并检查角速度。若取消结果不明，先停下仿真器，查明原因后再启动。 & \chkbox \\
+\end{safetychecktable}
+
+确认完成后，在 A 按 \code{Ctrl+C} 关闭仿真器。在 B 再执行 \code{ros2 node list}，确认本次实验的节点都已退出。
+
+\paragraph{从一条故障记录反推检查顺序}
+假设值班记录只写着“显示 20 Hz，定姿后角速度为零”。能据此告诉下一班，画面没有滞后、任务也已完成吗？
+
+先看显示端。第 2 轮与第 4 轮的接收频率相同，延迟差却从 $0.061$ ms 增到 $150.079$ ms。若只保留频率，就看不出显示端拿的是哪一刻的位置。应保留同一条记录的时间戳和接收时刻，还要注明时间戳是在哪里写入的。
+
+再看定姿。若只留下最后一条位姿，三次查询的角速度都是零。要判断这一次为何停止，先查动作终态。若是取消，再查是哪一个条件触发了请求。最后把终态与位姿读数放在一起，才能说明任务怎样结束、小海龟停在哪里。
+
+\paragraph{思考}
+回到开头的装车场景。两块屏幕都以 20 Hz 更新，若其中一块始终晚两拍，你会在哪一步写时间戳，在哪一步读它？如果两套显示程序还把同一个位置画在了不同的原点上，仅靠校准时间能消除偏差吗？下一章我们从坐标系开始讨论这个问题。
+\endgroup
