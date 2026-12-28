@@ -6,6 +6,7 @@
 
 | 图片编号 | 仓库相对路径 | 内容描述 | 已引用位置 | 入库日期 |
 |---|---|---|---|---|
+| 02-05-a | book1-ros2-dev/chapters/chapter02/images/ch02_s05_joule0_joints.png | 依据作者提供的 Joule 0 侧视图重绘，标注四个关节的名称、ROS 标识符及铰点 O、P | 2.5 | 2026-12-28 |
 | 04-01-a | book1-ros2-dev/chapters/chapter04/images/ch04_s01_circle.png | 作者提供的 Jazzy 仿真截图（画圆，仅保留绘图区） | 4.1 | 2026-12-25 |
 | 04-01-b | book1-ros2-dev/chapters/chapter04/images/ch04_s01_goal.png | 作者提供的 Jazzy 仿真截图（定点，仅保留绘图区） | 4.1 | 2026-12-25 |
 | 04-04-a | book1-ros2-dev/chapters/chapter04/images/ch04_s04_draw.png | 作者提供的 Jazzy 仿真截图，仅保留绘图区（绘制完成） | 4.4 | 2026-12-25 |

@@ -1,4 +1,4 @@
-"""FishBot wheel kinematics for Section 2.5. No hardware or motor interface.
+"""Joule 0 boom and stick kinematics for Section 2.5. No hardware or motor interface.
 
 Run with --preview for a deterministic calculation without ROS 2.
 The command topic and motion limits belong to this teaching model only.
@@ -11,14 +11,14 @@ import time
 
 
 @dataclass
-class WheelPair:
-    """A single bounded pulse, with an independent, stationary right wheel."""
+class BoomDemo:
+    """One boom pulse with a fixed stick angle relative to the boom."""
 
     max_speed = 0.30  # rad/s
     duration = 0.50   # s
-    left = 1.20       # initial angle, rad
-    right = 0.30      # initial angle, rad
-    names = ("right_wheel_joint", "left_wheel_joint")
+    boom = -0.60      # rad relative to turret, positive clockwise in side view
+    stick = 1.60      # rad relative to boom
+    names = ("arm_joint", "boom_joint")
     start: float = 0.0
     speed: float = 0.0
     used: bool = False
@@ -45,15 +45,15 @@ class WheelPair:
 
     def state(self, now):
         elapsed = max(0.0, min(now, self.end) - self.start)
-        left = self.left + self.speed * elapsed
+        boom_angle = self.boom + self.speed * elapsed
         velocity = self.speed if self.start <= now < self.end else 0.0
-        return [self.right, left], [0.0, velocity]
+        return [self.stick, boom_angle], [0.0, velocity]
 
 
 def preview():
-    model = WheelPair()
+    model = BoomDemo()
     model.command(0.20, 0.0)
-    print("t(s)   q_right  q_left  w_right  w_left")
+    print("t(s)   q_stick  q_boom  w_stick  w_boom")
     for t in (-0.10, 0.0, 0.25, 0.50, 0.75):
         q, w = model.state(t)
         print(f"{t:5.2f}  {q[0]:7.2f}  {q[1]:6.2f}  {w[0]:7.2f}  {w[1]:6.2f}")
@@ -66,9 +66,9 @@ def main():
     from std_msgs.msg import Float64
 
     rclpy.init()
-    node = rclpy.create_node("wheel_demo")
-    model = WheelPair()
-    pub = node.create_publisher(JointState, "/fishbot/joint_states", 10)
+    node = rclpy.create_node("boom_demo")
+    model = BoomDemo()
+    pub = node.create_publisher(JointState, "/joule0_sim/states", 10)
 
     def publish():
         msg = JointState()
@@ -84,7 +84,7 @@ def main():
         publish()
         node.get_logger().info(result)
 
-    node.create_subscription(Float64, "/fishbot/left_speed", receive, 1)
+    node.create_subscription(Float64, "/joule0_sim/boom_vel", receive, 1)
     node.create_timer(0.05, publish)
     try:
         rclpy.spin(node)
