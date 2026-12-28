@@ -4,13 +4,13 @@
 
 一个节点每秒发布一条字符串，同时提供两整数求和服务。为了让等待过程看得清楚，我们让服务回调在返回结果前休眠 10 秒。客户端等待答案时，订阅者还能每秒收到一条字符串吗？
 
-本节采用桑欣《ROS 2 机器人开发：从入门到实践》第 10 章配套的 \code{learn_executor} 示例。保留原例的定时器、字符串话题和加法服务，在同一个 Python 程序里切换线程数和回调组。整个实验只需一台运行 ROS 2 的计算机。
+我们在同一台计算机上运行一个 ROS 2 节点，分别改变执行器的线程数和回调的分组方式。每次只改变一个条件，观察两次发布之间的间隔，就能判断定时回调为什么会推迟。
 
 \subsection{从一次服务调用观察定时器}
 
-如果已经构建并加载参考示例的 \code{learn_executor_py} 功能包，可以先运行下面的命令。没有安装这个包时，可直接使用本节稍后给出的独立脚本，以 D 组配置复现实验。两种启动方式任选其一。
+本实验使用 Ubuntu 24.04 LTS 和 ROS 2 Jazzy。在三个终端中分别执行 \code{source /opt/ros/jazzy/setup.bash}，并确认通信域号相同。若已构建 \code{learn_executor_py} 功能包并加载其工作空间，在终端 A 执行下面的命令。若没有这个包，按第 3.5.3 节保存脚本，在脚本所在目录执行 \code{python3 executor_lab.py D} 即可。两种方式只选一种，以免启动两个同名服务端。
 
-\begin{BookPanel}{终端 A\quad 启动配套示例}{Bash}
+\begin{BookPanel}{终端 A\quad 启动定时发布与求和服务节点}{Bash}
 \begin{lstlisting}[style=bookCommand]
 ros2 run learn_executor_py learn_executor
 \end{lstlisting}
@@ -22,7 +22,7 @@ ros2 run learn_executor_py learn_executor
 ros2 topic echo /string_topic std_msgs/msg/String
 \end{lstlisting}
 \end{BookPanel}
-注意每条消息的 \code{data} 字段。原例在这里报告线程信息。先等到连续出现三条消息，再在终端 C 发出一次服务请求。
+查看每条消息的 \code{data} 字段，找出执行发布操作的线程标识。等终端 B 连续收到三条消息后，在终端 C 发出一次求和请求。
 
 \begin{BookPanel}{终端 C\quad 请求计算两数之和}{Bash}
 \begin{lstlisting}[style=bookCommand]
@@ -88,7 +88,7 @@ example_interfaces.srv.AddTwoInts_Response(sum=12)
 
 \subsection{用四组配置分离线程和分组的影响}
 
-参考示例的 Python 版把服务放在可重入组里，C++ 版把服务放在独立的互斥组里。两种写法都把服务和定时器分开了。为了只考察分组方式，我们在同一份 Python 脚本里实现这两种安排，并加入两个对照组。
+把服务和定时器放进不同的回调组，就能让两个求和请求同时执行吗？这还要看服务使用的是互斥组还是可重入组。我们用同一份 Python 脚本设置四组实验，先观察服务等待期间的定时发布，再用两个请求检验服务回调能否重叠。
 
 \begin{table}[htbp]
 \centering
@@ -167,7 +167,6 @@ class Lab(Node):
 \end{BookPanel}
 这三个方法仍在 \code{Lab} 类内。每次 \code{tick} 都把相同的记录写入日志和消息。服务用两个加数标识本次调用，先记下 \code{begin}，再休眠并求和，最后记下 \code{end}。不同请求使用各自的局部变量和响应对象，彼此不会覆盖求和结果。
 
-\noindent\begin{minipage}{\linewidth}
 \begin{BookPanel}{Python\quad 选择执行器并管理退出顺序}{executor\_lab.py}
 \begin{lstlisting}[style=bookSource]
 def main():
@@ -195,39 +194,43 @@ if __name__ == '__main__':
     main()
 \end{lstlisting}
 \end{BookPanel}
-\end{minipage}\par
 入口函数回到文件顶格。它先读取组别，再初始化 ROS 2，将节点交给选定的执行器。B、C、D 都显式指定两个工作线程，避免机器默认线程数影响对照。每轮等服务返回后再按 Ctrl+C，程序会依次关闭执行器、销毁节点并清理上下文。
 
 \subsection{用日志判断回调是否重叠}
 
-先在终端 A 按 Ctrl+C 停止原例。Lyrical 下可能出现 \code{KeyboardInterrupt}，这是手动中断时的异常信息。本节脚本已在入口函数中捕获这一异常。保留 B 中的订阅，在 A 中进入脚本所在目录，依次试验 A、B、C、D。每一轮只运行一个服务端。
+先在终端 A 按 Ctrl+C 停止正在运行的节点。若终端打印 \code{KeyboardInterrupt}，说明程序收到了键盘中断。本节的 \code{executor_lab.py} 已在入口函数中捕获这一异常。保留终端 B 的订阅，在终端 A 进入脚本所在目录，依次试验 A、B、C、D 四组配置。每轮只运行一个服务端。
 
 \begin{BookPanel}{终端 A\quad 启动第一组对照}{Bash}
 \begin{lstlisting}[style=bookCommand]
 python3 executor_lab.py A
 \end{lstlisting}
 \end{BookPanel}
-看到三条 \code{tick} 后，在 C 中执行本节开头的求和命令。等结果返回，再记录至少两次定时发布。下一轮将启动命令末尾的参数换成相应组别。下面摘录 C 组第一轮的实测日志。为便于对照，只去掉每行开头的日志级别、系统时间和节点名，保留服务调用前后各一次定时发布及其间的全部记录。
+看到三条 \code{tick} 后，在终端 C 执行本节开头的求和命令。收到响应后，再观察至少两次定时发布。停止节点，把启动命令末尾的参数依次换成 B、C、D，重复同样的操作。
 
-\begin{BookPanel}{实测输出\quad 服务等待期间的定时发布}{C 组第一轮}
+先比较 B 组和 C 组。两组都使用两个工作线程，区别在于定时器和服务是否共用一个互斥组。下面只列出预期的事件顺序，省去时间和线程号，连续的定时发布用省略号表示。
+
+\begin{BookPanel}{预期输出\quad 定时器与服务共用互斥组}{B 组}
 \begin{lstlisting}[style=bookOutput]
-6.003 tick tid=139287049795264
-6.794 begin 7+5 tid=139287049795264
-7.003 tick tid=139287026689728
-8.003 tick tid=139287026689728
-9.003 tick tid=139287026689728
-10.003 tick tid=139287026689728
-11.003 tick tid=139287026689728
-12.003 tick tid=139287026689728
-13.003 tick tid=139287026689728
-14.003 tick tid=139287026689728
-15.003 tick tid=139287026689728
-16.003 tick tid=139287026689728
-16.795 end 7+5 tid=139287049795264
-17.003 tick tid=139287049795264
+tick
+begin 7+5
+end 7+5
+tick
 \end{lstlisting}
 \end{BookPanel}
-先找同一请求的起止行。从第 6.794 秒进入服务回调，到第 16.795 秒返回，共经历 $16.795-6.794=10.001$ 秒。另一条线程在第 7.003 秒就进入了定时回调，此后一直发布到第 16.003 秒。若只看到两种线程号，却不知道它们何时工作，就不能推出两个回调发生了重叠。
+B 组中，服务回调在休眠时仍占用互斥组。即使另一个线程空闲，定时回调也要等服务回调返回后才能进入。
+
+\begin{BookPanel}{预期输出\quad 定时器与服务分属两个互斥组}{C 组}
+\begin{lstlisting}[style=bookOutput]
+tick
+begin 7+5
+tick
+...
+tick
+end 7+5
+tick
+\end{lstlisting}
+\end{BookPanel}
+C 组中，若在同一请求的 \code{begin} 和 \code{end} 之间看到了 \code{tick}，就说明服务还没有返回，定时回调已经执行。仅凭日志里出现了两个不同的线程号，能得出同样的结论吗？两个线程也可能先后工作，因此还得看事件的先后顺序。
 
 设第 $i$ 次定时回调的进入时刻为 $t_i$，服务的起止时刻为 $b$ 和 $e$。在同一轮完整日志中计算
 \begin{equation}
@@ -235,31 +238,31 @@ python3 executor_lab.py A
   N=\#\{i\mid b<t_i<e\}.
   \label{eq:03-05-overlap}
 \end{equation}
-$\Delta_{\max}$ 描述最长的发布间隔，$N$ 统计服务等待期间有多少次定时回调进入。上面的两条服务记录之间恰有 10 条 \code{tick}，因此 $N=10$。计算整轮的最大间隔时，还要检查摘录之外的记录。第一轮 C 组共发布 19 条消息，18 个相邻间隔的最大值为 1.000 秒。
+$\Delta_{\max}$ 描述最长的发布间隔，$N$ 统计服务等待期间有多少次定时回调进入。统计时要使用本轮完整的终端 A 日志。先计算每对相邻 \code{tick} 的时间差，取其中的最大值，再数一数同一请求起止时刻之间有多少条 \code{tick}。不要把上一轮的结束时刻和下一轮的开始时刻相减。
 
-每组重复三轮，分别保留完整日志。下表给出同一台 Ubuntu 26.04.1 虚拟机上的测量结果，使用 ROS 2 Lyrical、Python 3.14.4 和 \code{rclpy} 10.0.11。请按相同方法记录自己的结果，比较各组差异。
+每组重复三轮，分别记录 $\Delta_{\max}$ 和 $N$。表~\ref{tab:03-05-results} 给出了单次求和请求下的预期现象，供核对实验结果。
 
 \begin{table}[htbp]
 \centering
-\caption{单次求和请求下三轮实测的最大发布间隔与回调次数}
+\caption{单次求和期间定时回调的预期表现}
 \label{tab:03-05-results}
-\begin{tabularx}{\linewidth}{C{.09\linewidth}C{.18\linewidth}C{.18\linewidth}C{.18\linewidth}Y}
+\begin{tabularx}{\linewidth}{C{.10\linewidth}L{.26\linewidth}Y}
 \toprule
-组别 & 第一轮（秒） & 第二轮（秒） & 第三轮（秒） & 每轮的 $N$ \\
+组别 & 等待期间的回调次数 & 如何解释发布间隔的变化 \\
 \midrule
-A & 10.780 & 10.286 & 10.611 & 0 \\
-B & 10.311 & 10.859 & 10.661 & 0 \\
-C & 1.000 & 1.001 & 1.001 & 10 \\
-D & 1.001 & 1.001 & 1.000 & 10 \\
+A & $N=0$ & 唯一的线程正在处理服务，发布间隔变长 \\
+B & $N=0$ & 服务占用互斥组，增加线程后仍会出现长间隔 \\
+C & 通常 $N>0$ & 定时器有独立的互斥组，通常能维持约一秒的发布间隔 \\
+D & 通常 $N>0$ & 只有一个服务请求时，另一个线程通常可以按期发布 \\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-表~\ref{tab:03-05-results} 中，A、B 两组的 $N$ 为零，原因分别是线程被占用和组内互斥。C、D 两组允许重叠，但调度和系统负载会影响具体次数。这里用休眠模拟等待输入输出。若换成大量纯 Python 计算，还要考虑 CPython 全局解释器锁（GIL）的影响。
+服务回调休眠 10 秒，定时器周期为 1 秒。为什么不能要求 C、D 两组恰好发布 10 次？服务开始的时刻未必与定时器到期时刻对齐，线程调度和系统负载也会影响结果。这里用休眠模拟等待输入输出。若换成大量纯 Python 计算，还要考虑 CPython 全局解释器锁（GIL）的影响。
 
 \subsection{两个服务请求能否同时处理}
 
-保持 C 组运行，先在终端 C 发出原来的请求。看到 \code{begin 7+5} 后，立即在准备好的终端 D 发出另一条请求。
+在终端 A 启动 C 组，在终端 D 加载同一套 ROS 2 环境并核对域号。先在终端 C 发出原来的请求。看到 \code{begin 7+5} 后，立即在准备好的终端 D 发出另一条请求。
 
 \begin{BookPanel}{终端 D\quad 在第一次求和结束前发出第二次请求}{Bash}
 \begin{lstlisting}[style=bookCommand]
@@ -267,11 +270,11 @@ ros2 service call /add_two_ints example_interfaces/srv/AddTwoInts \
   "{a: 20, b: 3}"
 \end{lstlisting}
 \end{BookPanel}
-第二个结果应为 23。C 组中两个服务调用共用同一个互斥组，第二个 \code{begin} 要等第一个 \code{end}。换成 D 组再试，若第二个请求及时到达，两个服务回调可能同时休眠。此时两个工作线程都被占用，定时器即使独占另一个组也要等待。
+两次请求的预期结果分别为 12 和 23。要判断它们是否重叠，先看终端 A 中两对起止标记的位置。
 
-在这台虚拟机上，C 组的第一个服务回调在第 16.823 秒结束，第二个在第 16.824 秒才开始。两个请求依次处理，定时发布的最大间隔为 1.002 秒。
+\keypoint{C 组}\quad 两个请求由同一个互斥组处理。即使第二个请求提前到达，\code{begin 20+3} 也应出现在 \code{end 7+5} 之后。此时定时器仍可由另一个线程调度。
 
-D 组的第二个服务回调在第 6.825 秒进入，此时第一个回调还要等到第 14.421 秒才结束。两者重叠了 $14.421-6.825=7.596$ 秒，定时发布的最大间隔增至 8.419 秒。两个结果仍分别为 12 和 23。可见，允许更多服务请求同时进入，也可能让周期性任务等得更久。
+\keypoint{D 组}\quad 换成 D 组后重复实验。若 \code{begin 20+3} 出现在 \code{end 7+5} 之前，两个服务回调就有一段共同的等待时间。此时两个工作线程都被占用，定时器即使已到期，也要等其中一个线程空闲。若没有观察到重叠，先确认第二次请求是否在第一次求和结束前到达。
 
 \keypoint{共享数据怎样保护？}\quad 如果要显示最近一次已完成的加法，最好把两个加数、结果和完成时刻作为一条记录一起保存。可在构造函数里建立一把锁，服务回调在锁内替换整条记录，定时回调在锁内取得快照，然后在锁外格式化和发布。不要把十秒休眠也放进临界区，否则定时回调仍会长时间等锁。
 
@@ -284,10 +287,6 @@ D 组的第二个服务回调在第 6.825 秒进入，此时第一个回调还�
 两个请求期间没有发布 & 两个线程都在等待 & \code{ros2 topic echo /string_topic} & 对照两对起止日志，限制并发请求数\\
 \end{troubleshoottable}
 
-\keypoint{思考与练习}\quad 只比较 A、B 两组能否判断增加线程的效果？若 D 组有两个服务回调重叠，怎样在不改动服务回调的情况下验证定时器是否在等线程？
-
-\keypoint{参考思路}\quad A、B 同时改变了线程数和分组，应改为比较 A、C。对 D 组只把线程数改为 3，保持两次请求的间隔接近，检查两段服务区间的交集中是否出现了 \code{tick}。
-
-\keypoint{拓展练习}\quad 先将去掉组别的完整日志交给语言模型，请它逐行指出重叠证据。再删去服务起止行，只保留相邻发布间隔。对照式~\eqref{eq:03-05-overlap}，说明第二份材料还支持哪些判断，哪些结论需要补充记录。
-
-\keypoint{本节小结}\quad 分析一次迟到的定时回调，先查线程是否空闲，再查回调组是否允许进入，最后核对共享资源是否被占用。执行器和回调组决定何时有机会执行回调。下一节将进一步讨论节点在什么状态下才应当提供功能。
+\begin{note}
+如果定时发布突然停了几秒，先对照服务回调的起止时刻，看看当时还有没有空闲线程，再检查定时器和服务是否共用一个互斥组。下一节我们将用生命周期节点控制发布的开始和停止，区分节点尚未激活和回调等待调度这两种情况。
+\end{note}
