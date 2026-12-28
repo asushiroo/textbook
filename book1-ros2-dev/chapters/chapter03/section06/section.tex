@@ -19,6 +19,8 @@
 
 普通的 \code{Node} 子类在构造函数里创建发布者、订阅者和定时器；只要执行器在自旋，这些对象就可能工作。它的启动顺序由程序自己保证，外部系统无法查询“准备到了哪一步”。
 
+3.5 节末尾提到，下一节要用生命周期节点控制发布的开始和停止，并区分“节点尚未激活”与“回调等待调度”；3.3 节也说明，最小 rclcpp 节点示例不包含 Lifecycle 状态管理。前面几节讨论的是节点如何创建、执行器如何调度回调；本节补上另一层控制：节点在什么条件下才创建资源、才允许对外发布。
+
 生命周期节点（也叫受管节点，managed node）在普通节点之上增加了一个\textbf{有限状态机}，通过标准服务和转换事件对外可见。它仍然是 \code{Node}：话题、参数、定时器、订阅等 API 照常使用；区别在于，开发者把“做什么”放进转换回调，把“何时能做”交给状态机。
 
 理解“托管”要注意两点。
@@ -265,12 +267,15 @@ class Joule0JointCommand(LifecycleNode):
 
 
 def main(args=None) -> None:
+    rclpy.init(args=args)
+    node = Joule0JointCommand()
     try:
-        with rclpy.init(args=args):
-            node = Joule0JointCommand()
-            rclpy.spin(node)
+        rclpy.spin(node)
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
 
 
 if __name__ == "__main__":
