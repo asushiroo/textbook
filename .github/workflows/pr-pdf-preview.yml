@@ -26,11 +26,9 @@ jobs:
       - name: Select sections changed by this PR
         id: changed
         shell: bash
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          # Compare the tested merge with its base, excluding changes already on main.
-          sections=$(git diff --no-renames --name-only -z "$BASE" HEAD | node .github/scripts/preview-sections.cjs)
+          # The merge's first parent is the exact base tested, even if the event's base SHA is stale.
+          sections=$(git diff --no-renames --name-only -z HEAD^1 HEAD -- | node .github/scripts/preview-sections.cjs)
           echo "sections=$sections" >> "$GITHUB_OUTPUT"
 
   build:
