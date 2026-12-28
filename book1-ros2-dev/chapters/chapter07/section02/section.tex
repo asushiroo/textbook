@@ -1,0 +1,246 @@
+\section{\texorpdfstring{\texttt{rosbag2}}{rosbag2} 高效录制、过滤、离线回放与数据导出}
+\label{sec:07-02}
+
+\subsection{先把一次动臂运动录下来}
+
+第 5 章的滑块窗口里有四个关节。请一位同学只拖动动臂滑块，另一位同学背对屏幕。等滑块停下，第二位同学能从最后一条关节消息判断动臂中途有没有停过吗？
+
+我们先保留整个过程。ROS~2 提供的 \code{rosbag2} 工具可以订阅指定话题，把收到的消息连同记录时刻写进数据包。下面只录模型的关节状态。没有安装 ROS~2 的读者，可以先完成本节后半部分的离线实验。
+
+\paragraph{准备两个终端}
+新开两个终端，分别进入本章配套代码目录 \code{examples/ch07}，加载 ROS~2 Jazzy 和第 5 章已构建的工作空间。以下演练在独立、无真机连接的开发机上进行。域号 71 只是示例，先确认本组独占。每个终端都执行下方命令，将第二行改成自己的安装路径。
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{终端\quad 两端加载教学环境}{Bash}
+\begin{lstlisting}[style=bookCommand]
+source /opt/ros/jazzy/setup.bash
+source ~/book1_ws/install/local_setup.bash
+export ROS_DOMAIN_ID=71
+export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+unset ROS_STATIC_PEERS
+ros2 node list
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+
+第一行加载系统命令，第二行让 ROS~2 找到第 5 章的配套功能包。其余设置限制这次练习的发现范围。如果仍能看到其他组的节点，先排除桥接、发现服务器或额外中间件配置，不要继续。
+
+在终端 A 运行第 5 章的离线滑块。此时不用启动真机适配器。
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{终端 A\quad 启动关节滑块}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 launch joule0_description display_joule0.launch.py \
+  use_gui:=true use_adapter:=false use_rviz:=false
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+
+在终端 B 先查状态的发布者，确认只有滑块节点。检查一条消息后再开始录制。
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{终端 B\quad 只录关节状态}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic info /joint_states -v
+ros2 topic echo /joint_states --once
+ros2 bag record -s sqlite3 -o slider_01 --topics /joint_states
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+
+\code{-s} 指定存储插件，\code{-o} 指定尚不存在的目录，\code{--topics} 后面只列要录的话题。等到记录器订阅成功，缓慢拖动一次动臂滑块，两端各留一小段静止数据。按 Ctrl+C 让记录器正常收尾。再结束终端 A 中的程序，检查文件。
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{终端 B\quad 检查录制结果}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 bag info slider_01
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+
+\checkresult 先找到存储格式、消息总数和各话题的计数。我们只选了 \code{/joint_states}，因此这一路的计数应与总数一致。把两者都记下来。若二者都是零，能确认录制成功吗？
+
+\paragraph{有话题名，却没有一条消息}
+我们自己造一个空包来检查。下面的程序只登记 \code{/joint_states}，故意不写入任何关节样本。它在临时目录中创建数据包，读完便自动清理，不会改动刚才录下的 \code{slider_01}。
+
+在独立的 Python 虚拟环境中执行 \code{python -m pip install rosbags==0.11.0}。将下列代码保存为 \code{empty_trial.py}，在同一环境运行。
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{Python\quad 创建空包并清点关节消息}{empty\_trial.py}
+\begin{lstlisting}[style=bookSource]
+import sqlite3
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from rosbags.rosbag2 import Writer
+from rosbags.typesys import Stores, get_typestore
+
+store = get_typestore(Stores.ROS2_JAZZY)
+with TemporaryDirectory() as tmp:
+    path = Path(tmp) / 'empty_trial'
+    with Writer(path, version=8) as bag:
+        bag.add_connection('/joint_states',
+                           'sensor_msgs/msg/JointState', typestore=store)
+
+    db = next(path.glob('*.db3'))
+    conn = sqlite3.connect(db.as_uri() + '?mode=ro', uri=True)
+    try:
+        print(conn.execute('SELECT name, type FROM topics').fetchone())
+        print('messages =', conn.execute(
+            'SELECT COUNT(*) FROM messages').fetchone()[0])
+    finally:
+        conn.close()
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+
+\code{add_connection} 登记话题名称和消息类型。退出 \code{Writer} 的作用域后，程序再以只读方式打开数据库。第一条查询读出话题登记信息，第二条查询统计实际写入的消息条数。两次查询得到的结果如下。
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{输出摘录\quad 话题登记与消息条数}{SQLite3}
+\begin{lstlisting}[style=bookOutput]
+('/joint_states', 'sensor_msgs/msg/JointState')
+messages = 0
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+
+第一行能查到关节话题和类型，第二行却显示零条消息。在这个例子里，原因可以直接从程序中找到：建立连接后，没有调用写入消息的 \code{write} 方法。在滑块实验中发现零条记录时，应重新检查录制期间是否确有消息发布、订阅端的 QoS 是否兼容，以及动作是否落在录制时间段内。
+
+即使消息数大于零，也还没回答开头的问题。试着让动臂往返一次，最后回到原位。如果只比较首尾两个角度，就会漏掉中间的运动。为此，我们还需要逐条读取状态。
+
+\subsection{从现场问题反推录制清单}
+
+录制时间越长，选择话题就越重要。若只要求在 RViz2 里重现清底姿态，四个关节的标准状态加上对应版本的机器人模型就能做第一轮检查。若还要追究原始数据在适配前后发生了什么，就得增加原始状态。把问题拆清楚，才能知道带宽应该花在哪里。
+
+\begin{table}[htbp]
+\centering\small
+\caption{按复查目的选择录制内容}
+\label{tab:07-02-select}
+\begin{tabularx}{\linewidth}{L{0.20\linewidth}YY}
+\toprule
+要复查的问题 & 建议保留 & 同时要记下的条件\\
+\midrule
+动臂角是否跳变 & \code{/joint_states} & 关节名、单位、零位、模型版本\\
+适配器何时改写数据 & 原始状态与适配输出 & 原始时间基准及可关联两端的样本标识\\
+画面和姿态是否同步 & 关节状态、图像或帧标记 & 曝光时刻定义、相机系、校时误差\\
+通信中断前发生了什么 & 经审核的状态与诊断话题 & 安全门配置、事件记录、数据缺口\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+若一幅未压缩的彩色图像有 $640\times480$ 个像素，每个像素占 3 字节，以每秒 30 帧录制，仅图像载荷就约为 $27.65\,\mathrm{MB/s}$。录制 10 分钟需要约 $16.59\,\mathrm{GB}$（十进制）。这还没计入其他话题与存储开销。先录十几秒，读回并估计实际写入量，再决定是否增加图像、改用已有压缩流或分段。若事后要辨认压线瞬间，只存帧标记就省错了地方。
+
+\paragraph{从滑块练习转入真机采集}
+由实验负责人核验设备接口、物理急停和作业区域，在获准的采集环境内只读订阅。按实测话题名替换录制清单，记录一次由授权人员完成的动作。保存设备、会话、起止事件、模型版本及话题清单。这里的“动作包”指一次作业的观测记录，不要求重发动作目标。没有真机时，报告中把 \code{slider_01} 标为滑块演练，不能填入真机实测栏。
+
+\paragraph{仿真时钟对记录时刻的影响（接入仿真后再做）}
+若录制对象是仿真状态，先确认 \code{/clock} 由仿真器独占并持续推进。假定已把经过核验的仿真状态话题全名保存在变量 \code{S} 中，在仿真终端使用：
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{终端\quad 按仿真时间记录状态}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 bag record -s sqlite3 -o sim_01 --use-sim-time --topics "$S"
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+
+加上 \code{--use-sim-time} 后，记录器用最近收到的仿真时钟值给记录计时，收到首个时钟前不会开始写入消息。如果两条状态之间没有新的时钟值，它们可能有相同的包内时刻。该选项不会改写原消息的 \code{header.stamp}。发现相邻记录时间相同时，先核对这两个字段。
+
+\subsection{用四秒钟的教学包检查录制结果}
+
+各组录制的动作长短不同，要比较时间戳处理方法，先用同一份数据。下面生成一段四秒钟的关节记录，程序只读写本地文件，不启动 ROS~2 节点。
+
+\lab 在本册工程根目录 \code{book1-ros2-dev} 打开终端。下列命令在独立的 Python 虚拟环境中安装离线工具。若已经取得随章生成的 \code{demo07} 目录，就跳过生成命令；若有同名 CSV 文件，换一个新的输出名。运行前先猜一猜，每秒采样 20 次，包含起止时刻的四秒记录应有多少条状态？
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{终端\quad 生成教学包并导出角度}{Bash}
+\begin{lstlisting}[style=bookCommand]
+cd examples/ch07
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python make_demo.py demo07
+python audit.py demo07 boom.csv
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+生成程序写入两个话题，分析程序只读数据包，将动臂角写入新文件。
+
+这里用的 \code{rosbags} 是读写数据包的 Python 库。课程中负责在线录制和播放的工具叫 \code{rosbag2}。前者使我们即便没有安装 ROS~2，也能先在自己的电脑上核算一段数据。下面是随章程序对合成数据的运行输出。
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{输出摘录\quad 关节与帧标记配对结果}{demo07}
+\begin{lstlisting}[style=bookOutput]
+demo07: 81 joint states + 4 frame headers
+states=81 frames=4
+bag_gap_ms=18.0..82.0
+31.008 -> 31.000  -8.0 ms  0.100 rad
+32.016 -> 32.000  -16.0 ms  0.200 rad
+32.024 -> 32.000  -24.0 ms  REJECT
+32.987 -> 33.000  +13.0 ms  0.300 rad
+accepted=3/4 (75.0%)
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+
+先看数量。关节状态从第 $30$ 秒记到第 $34$ 秒，每 $50\,\mathrm{ms}$ 一条，首尾都取，共有 $4/0.05+1=81$ 条。另有 4 条 \code{std_msgs/msg/Header}，每条只表示一帧的时刻与参考系，没有图像像素。要判断一张真实照片里的齿尖是否压线，仍需保留原始画面或独立标注。
+
+在已加载 ROS~2 的终端中还可以执行 \code{ros2 bag info demo07}，把结果与包目录中的 \code{metadata.yaml} 对照。这个包的存储标识是 \code{sqlite3}，总数为 85，持续时长为 $4\,000\,000\,000$ 纳秒。按话题计数，$81+4=85$。若把 85 直接除以 4，会把两种消息算在一起，算出的数没有反映关节采样频率。
+
+再看配对结果中的间隔统计。为什么等间隔采样，记录间隔却有 $18$ 和 $82\,\mathrm{ms}$ 两个极值？打开 \code{boom.csv}，找到下面连续三行，先用纸笔减一遍。
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{输出摘录\quad 连续三次动臂观测}{boom.csv}
+\begin{lstlisting}[style=bookOutput]
+31950000000,31954000000,0.195
+32000000000,32036000000,0.2
+32050000000,32054000000,0.20500000000000002
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+
+三列依次为消息头纳秒数、包内记录纳秒数和动臂角。第一列相邻两行都差 $50\,\mathrm{ms}$，第二列先差 $82\,\mathrm{ms}$，再差 $18\,\mathrm{ms}$。生成程序把中间一次的记录延后了 $32\,\mathrm{ms}$，于是前一个间隔被拉长，后一个间隔被压短。只凭记录间隔异常就断言编码器漏采，证据还不够。
+
+\subsection{把消息还原成可复核的表格}
+
+在 \code{demo07} 目录中，\code{metadata.yaml} 保存包的索引信息，\code{demo07.db3} 保存 SQLite3 格式的记录。其他包可能使用 MCAP，或者按大小分成多个文件。复制实验数据时应保留完整目录，不能只挑最大的那个文件。
+
+每条记录都有话题和序列化数据。程序先按话题选连接，再按消息类型把字节还原为对象。下方代码摘出 \code{audit.py} 的主要步骤，省略了命令行入口和类型检查。这里的 \code{recorded} 是读包得到的时间，\code{st} 来自消息内部。
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{Python\quad 读取记录与观测时刻}{audit.py}
+\begin{lstlisting}[style=bookSource]
+with AnyReader([folder], default_typestore=store) as bag:
+    selected = [c for c in bag.connections if c.topic in (topic, frame)]
+    for c, recorded, data in bag.messages(connections=selected):
+        m = bag.deserialize(data, c.msgtype)
+        st = m.header.stamp if c.topic == topic else m.stamp
+        t = st.sec * 10**9 + st.nanosec
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+
+注意第 5 行的两个分支。关节消息里嵌着一个消息头，所以要取 \code{m.header.stamp}。帧标记本身就是消息头，直接读 \code{m.stamp}。若改为分析真实图像，必须同时调整类型检查和取值方法，不能只把话题字符串换成相机的话题名。
+
+在第 $32$ 秒处，我们特意把四个关节名和位置数组一起倒序。若直接读取 \code{position[1]}，这一条就会把斗杆的 $0.400\,\mathrm{rad}$ 填进动臂一栏。第 5 章建立的关节名在这里派上了用场。
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{Python\quad 按关节名提取动臂角}{audit.py}
+\begin{lstlisting}[style=bookSource]
+def boom(msg):
+    names, pos = msg.name, msg.position
+    if len(names) != len(pos) or len(set(names)) != len(names):
+        raise ValueError('bad name/position arrays')
+    if 'boom_joint' not in names:
+        raise ValueError('missing boom_joint')
+    q = float(pos[names.index('boom_joint')])
+    if not isfinite(q):
+        raise ValueError('invalid boom angle')
+    return q
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+
+函数先检查能否建立唯一对应，再查动臂下标，最后用 \code{math.isfinite} 拦截无穷大和非数。完整脚本还会在时间戳为零、重复或回退时停下来。这是本练习对单次连续记录的约束。碰到重复时间戳，应查采样分辨率、转发和暂停记录；不要为了让曲线平滑就把原始数据重新编号。
+
+\lab 保持输入文件不变，把容差从 $20\,\mathrm{ms}$ 改成 $15\,\mathrm{ms}$，再改成 $25\,\mathrm{ms}$。
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{终端\quad 改变配对容差}{Bash}
+\begin{lstlisting}[style=bookCommand]
+python audit.py demo07 tight.csv --limit-ms 15
+python audit.py demo07 loose.csv --limit-ms 25
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+
+\checkresult 两轮分别接受 $2/4$ 和 $4/4$。导出的三个 CSV 都保留全部 81 条关节状态，变化的是允许与画面配对的样本数。容差放宽能让报表更好看，却不能提高时钟精度。实验报告应同时写出容差、通过数和被拒绝的原因。
+
+现在可以把同样的方法用于滑块记录了。在虚拟环境中运行 \code{python audit.py slider_01 slider.csv}，按时间查看动臂角。滑块包只录了关节状态，因此可导出角度，不能计算画面配对率。相邻读数不变只能说明采样时刻的读数相同。要在 RViz2 中重建这段姿态，还要让模型重新收到关节消息。执行 \code{deactivate} 退出虚拟环境，下一节先检查哪些节点能收到它们。
