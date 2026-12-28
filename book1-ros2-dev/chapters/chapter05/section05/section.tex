@@ -1,0 +1,172 @@
+﻿\section{RViz2 配置、真机状态实时同步与异常姿态排查}\label{sec:05-05}
+
+模型预览时，最让人困惑的场景之一是：RViz2 里模型能随滑块运动，接上真机后却变成“模型在动、设备不动”，或者某个关节突然反了方向。这些现象很少只由某一个配置项引起；要先把 Fixed Frame、模型来源、关节状态和时间戳分开看，才能找到真正的位置。这一节我们从 RViz2 的显示配置出发，接着检查真机状态是否同步，最后整理常见异常姿态的排查路径。
+
+\subsection{RViz2 的基本配置}
+
+RViz2 用 Fixed Frame 指定画面的参考系。对于固定在台面上的 Joule~0，常用 \code{base_link}；如果底盘会移动，就应改用 \code{world} 或 \code{odom} 等描述底盘运动的坐标系。Fixed Frame 必须对应 TF 树中真实存在的帧，填写一个不存在的名字会让 RViz2 直接提示找不到坐标系。使用 \code{world} 时，还要在 \code{world} 与机器人根 link 之间补充静态变换，并在 TF 树中确认这条关系存在。
+
+模型显示由 RobotModel 显示项完成。描述来源可以是 Topic，话题通常是 \code{/robot_description}；也可以是 File，直接读取与机器人状态发布器相同的 URDF。选 Topic 还是 File 取决于现场条件，但 RViz2 与机器人状态发布器必须使用同一份模型。订阅 \code{/robot_description} 时，模型由机器人状态发布器以 transient local 方式发布；如果发布端与订阅端的 Durability 设置不一致，RViz2 中会看不到模型，即使话题列表里有这个名字。出现模型为空时，先确认机器人状态发布器已经启动并发布了模型，再检查 QoS，最后再考虑模型路径或 Fixed Frame。
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \caption{RViz2 机器人模型显示的关键设置}
+  \label{tab:05-05-rviz-settings}
+  \begin{tabularx}{\linewidth}{L{0.18\linewidth}Y Y}
+    \toprule
+    设置项 & 建议 & 检查要点 \\
+    \midrule
+    Fixed Frame & 固定底盘：\code{base_link}；移动底盘：\code{world} 或 \code{odom} & 帧必须存在；使用 \code{world} 时要补静态变换 \\
+    RobotModel & Topic：\code{/robot_description}；或 File：同一份 URDF & 模型与机器人状态发布器一致；Topic 方式检查 QoS \\
+    TF & 打开 Show Names 和 Show Axes & 检查父子关系、根帧和断链 \\
+    Grid & Reference Frame 与 Fixed Frame 相同 & 作为地面参考，不代替 TF 检查 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+配置完成后，用 File 菜单中的 Save Config As 保存为 \code{.rviz} 文件，并在后续启动时加载。保存后的文件可以在启动时用 \code{rviz2 -d} 指定；在 launch 文件中也可以给 RViz2 的 \code{arguments} 传入 \code{-d} 和配置文件路径。模型和关节名称一旦调整，旧配置中的 Fixed Frame、TF Prefix 等也要跟着核对；把配置文件纳入版本管理，可以避免每台机器各自保存一套不同的显示设置。
+
+RobotModel 显示项里还有 Visual Enabled、Collision Enabled 和 Alpha 等属性。检查外观时打开视觉几何，需要查看碰撞几何时再打开 Collision Enabled；模型局部看不见时，先检查这些显示属性和 TF 链，再怀疑关节状态。TF Prefix 用于带命名空间的模型，如果前缀与机器人状态发布器发布的不一致，画面中的帧名也会对不上。
+
+TF 显示中的 Show Names 与 Show Axes 对现场排查很实用。打开后，哪一条连接没有出现、哪一个帧偏离了预期，会比较直观。帧很多时，\code{ros2 run tf2_tools view_frames} 生成的树结构仍然更适合查根、叶和断点；RViz2 的显示用于观察，\code{view_frames} 的结果用于逐项核对。
+
+\subsection{真机状态的实时同步}
+
+RViz2 里的模型由关节状态和 URDF 计算得到，不是相机拍到的画面。判断“同步”时，需要同时看数据来源、数值约定和时间关系。
+
+\begin{definition}{真机状态实时同步}{05-05-sync}
+真机状态实时同步是指：机器人状态发布器所订阅的关节状态来自真实设备，关节名称、单位、方向和零点与当前 URDF 一致，时间戳与显示端使用同一时间基准，并且机器人模型中的每个可动关节都能获得更新。它不要求画面与真机完全同时到达，但要求可用、连续、可解释，不出现明显的错位和虚假姿态。
+\end{definition}
+
+真机接入时，先在终端看一眼 \code{/joint_states} 的发布端：
+
+\begin{BookPanel}{终端 A\quad 查看关节状态的发布端}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic info /joint_states -v
+\end{lstlisting}
+\end{BookPanel}
+
+\begin{BookPanel}{运行结果\quad 发布端与订阅端计数}{JointState}
+\begin{lstlisting}[style=bookOutput]
+Type: sensor_msgs/msg/JointState
+Publisher count: 2
+Subscription count: 1
+\end{lstlisting}
+\end{BookPanel}
+
+如果发布端数量大于一，先回到 \code{ros2 node list}，看看是不是 \code{joint_state_publisher_gui} 还开着。设备驱动运行时，它应当是 \code{/joint_states} 的唯一发布者；调试节点没有停掉，模型就会在滑块值和设备反馈之间来回切换。
+
+关节名称、单位和方向是状态与模型对齐的基础。名称应与 URDF 中的可动关节逐项对应，大小写也不能忽略；旋转关节位置以弧度、移动关节以米为单位；驱动给出的零位和方向要与模型一致。若设备手册给出角度、编码器计数或按安装方向定义的角度，应在驱动发布 \code{/joint_states} 之前完成换算，而不是留给 RViz2 或 tf2 去解释。
+
+关节状态消息头中的时间戳会进入 TF 的时间信息。真机运行时使用系统时间；进入仿真后，参与 TF 发布与查询的节点必须统一设置 \code{use_sim_time}，并由 \code{/clock} 提供时间。发布端和机器人状态发布器时钟不一致，或者状态时间戳长期不更新，TF 查询会报过期，模型也可能停在旧姿态。连续观察几次 \code{/joint_states} 的时间戳，比只看消息是否出现更能发现这类问题。
+
+通信层的设置同样影响数据能否到达。话题存在不代表订阅端一定能收到；发布端与订阅端的可靠性或历史深度不匹配时，\code{ros2 topic list} 仍会列出话题，机器人状态发布器却可能没有新状态。\code{ros2 topic info /joint_states -v} 会列出两端的 QoS 配置。显示更新偏慢时，还要检查机器人状态发布器的发布频率：该参数默认 20\,Hz，驱动即使发布得更高，TF 更新也会受这个上限限制。对于判断姿态是否正确，这个频率通常够用；做高频对比时再调整。
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \caption{真机状态同步的检查对象}
+  \label{tab:05-05-real-sync}
+  \begin{tabularx}{\linewidth}{L{0.18\linewidth}Y Y}
+    \toprule
+    检查对象 & 正确做法 & 不满足时的表现 \\
+    \midrule
+    状态源 & 设备驱动是唯一发布者 & 模型在调试值、真实值或无数据之间切换 \\
+    关节名称 & 与当前 URDF 中的可动关节逐项对应 & 部分关节不动、缺件或没有变换 \\
+    单位、方向、零点 & 弧度/米、方向一致、零点已标定 & 角度偏移、方向相反、范围异常 \\
+    时间与时钟 & 真机使用系统时间；仿真统一使用 \code{use_sim_time} 和 \code{/clock} & TF 过期、查询失败、显示滞后 \\
+    通信 QoS & 发布端与订阅端 QoS 相容 & 节点和话题存在，但收不到关节状态 \\
+    模型版本 & 机器人状态发布器与 RViz2 使用同一份 URDF & 几何、关节数量或零位与设备不符 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\begin{safetybox}[RViz2 不是安全装置]
+RViz2 是可视化工具，不是安全监护或急停装置。它显示的姿态来自消息和模型，不能代替真机的限位、急停、控制权和安全检查。发现模型姿态异常时，应先让机器人停止运动并确认安全，再检查消息和模型，不要一边观察画面一边继续发送运动指令。
+\end{safetybox}
+
+\subsection{异常姿态的排查}
+
+5.4 节的链路中，关节状态、TF 和 RViz2 显示都可能出错，控制器本身甚至未必是问题来源。排查时先把“异常姿态”限定为观察到的现象，再按状态、TF、模型和显示配置倒推，通常比反复切换显示项更有效。
+
+\begin{definition}{异常姿态}{05-05-abnormal-posture}
+异常姿态是指 RViz2 中机器人模型的关节位置、连杆连接或整体位置与真机当前状态不符，表现为模型不动、部分缺失、方向反转、角度偏移、抖动或跳跃等现象。排查时应把它视为一个数据链路问题，而不是只检查某一个模型文件。
+\end{definition}
+
+模型在动而真机不动，往往与状态来源有关。RViz2 还能用关节状态 GUI 拖动模型时，说明机器人状态发布器和显示链路基本正常，问题可能在于 GUI 仍在发布数据，真实驱动的状态没有进入 \code{/joint_states}。这时先看 \code{ros2 topic info /joint_states -v} 的发布者数量，再确认设备驱动是否运行、是否被使能或控制权条件阻止。若模型完全不动，并提示没有从某个连杆到固定坐标系的变换，则要检查机器人状态发布器是否启动、\code{/joint_states} 是否有数据，以及 TF 树是否完整。
+
+画面中的姿态和 \code{/joint_states} 的数值对不上时，优先检查单位、方向和零位。旋转关节若误用度或编码器计数，模型会明显错位；方向定义相反时，单个关节会朝反方向运动；零点不同则表现为一个固定偏移。可以选一个关节，在真机允许的范围内做小幅、低速的单关节核对，比较消息中的 \code{position}、tf2 查询结果和 RViz2 画面，三者一致后再增加关节数量或速度。
+
+某个连杆没有出现，通常说明这条 TF 链断了，或者模型描述中没有这个连杆。固定关节的变换来自 URDF 的静态发布，可动关节的变换来自关节状态；先运行 \code{ros2 run tf2_tools view_frames} 看树的根、叶和断点，再用 \code{ros2 run tf2_ros tf2_echo base_link boom_link} 核对具体变换。若帧名对不上，应回到 5.3 节的关节命名和 5.4 节的关节状态名称，而不是通过修改 Fixed Frame 掩盖断链。
+
+模型几何与真机对不上时，还要确认模型版本。若 RViz2 的 RobotModel 从 File 读取旧的 URDF，而机器人状态发布器使用新模型，关节可能能动，但连杆长度、数量或零位不一致。Topic 方式能减少这类版本错位；使用 File 时，应确认它和 \code{/robot_description} 来自同一版本的模型文件。
+
+模型抖动、延迟或跳动时，常见原因包括重复发布、时间源不一致、QoS 不兼容和系统负载。真机驱动和机器人状态发布器要使用同一时间源；仿真时要统一 \code{use_sim_time}；\code{/joint_states} 有多个发布者时，多余的调试节点应先停止；TF 更新频率不足时，再检查 \code{publish_frequency} 和驱动发布频率。RViz2 本身的画面刷新也会消耗资源，必要时关闭其他高负载程序再观察。
+
+TF 查询还有时间窗口。RViz2 的当前画面通常跟随最新 TF，但日志分析、回放和延迟检查往往要按历史时间查询。回放时若 bag 时间、\code{/clock} 与 \code{use_sim_time} 不一致，画面可能停在旧帧，或者 \code{tf2_echo} 查不到对应时刻。遇到这类问题，先确认回放的时间源和所有节点的 \code{use_sim_time}，再判断模型姿态本身。
+
+
+\begin{BookPanel}{终端 B\quad 排查真机显示时的常用命令}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 node list
+ros2 node info /robot_state_publisher
+ros2 topic info /joint_states -v
+ros2 topic echo /joint_states --once
+ros2 topic hz /joint_states
+ros2 run tf2_tools view_frames
+ros2 run tf2_ros tf2_echo base_link boom_link
+\end{lstlisting}
+\end{BookPanel}
+
+\subsection{从单关节到全链路：一次同步验收}
+
+模型能显示、TF 能查询，不等于真机接入已经完成。验收要在受控条件下把状态、TF 和画面三者对齐，并留下可复现的记录。开始前先确认设备处于允许但不连续运动的状态，固定好 URDF、驱动和 RViz2 配置的版本；每次只改变一个条件，才能判断结果来自哪里。
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \caption{真机同步验收的主要阶段}
+  \label{tab:05-05-acceptance}
+  \begin{tabularx}{\linewidth}{L{0.18\linewidth}Y Y}
+    \toprule
+    阶段 & 操作 & 通过标准 \\
+    \midrule
+    静态模型 & 只启动机器人状态发布器和 RViz2，检查模型几何和固定关节 & 模型几何完整，固定变换存在 \\
+    状态接入 & 启动设备驱动，查看 \code{/joint_states} 的发布者和频率 & 只有一个真实发布者，时间戳持续更新 \\
+    单关节核对 & 在允许范围内低速改变一个关节 & 关节值、TF 查询和模型画面一致 \\
+    多关节与时间 & 逐步增加关节，检查 \code{use_sim_time}、QoS 和 \code{publish_frequency} & 无跳变、无过期，TF 持续更新 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+单关节核对通过后，再逐步增加参与的关节。多个关节同时运动时，名称、单位或时间上的小偏差会更容易暴露；如果画面开始跳动，先回到 \code{/joint_states} 的发布者数量、时间戳和 QoS，不要急着调整 RViz2 的显示参数。记录中应写明测试的关节名、允许的速度和范围、使用的模型版本以及观察结果，便于下一次复现和排查。
+
+显示链路正确，不等于控制链路正确。如果模型的关节位置与设备实际位置一致，而设备执行的动作与指令不符，应回到控制器参数、关节映射、标定和机械限位去查；反过来，如果设备动作正常而模型不动或姿态不对，才优先检查关节状态、TF 和 RViz2 配置。把这两类问题分开，定位会快很多。
+
+模型预览只能说明计算关系，真机同步还涉及控制权、标定、使能和限位。完成显示检查后，仍要按实验室的安全规范验证运动；显示正确只是接入条件之一，不能替代设备侧的安全确认。
+
+\subsection{排查记录与复现}
+
+排查的最后一步是说明结论依据。只写“模型现在正常了”不足以支持复现，因为模型正常可能有多种组合：状态源换了、时间戳对齐了、模型版本换了，或者只是旧节点被关掉。把观察到的节点、话题、帧和数值写下来，下一次遇到相同现象时才能快速对照。
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \caption{一次同步排查应记录的信息}
+  \label{tab:05-05-sync-record}
+  \begin{tabularx}{\linewidth}{L{0.22\linewidth}Y}
+    \toprule
+    项目 & 记录内容 \\
+    \midrule
+    模型版本 & URDF/Xacro 文件名、修改时间或版本号；若使用 RViz2 的 File 方式，同时记录文件路径 \\
+    状态源 & \code{/joint_states} 的发布者、发布频率、时间戳是否持续更新 \\
+    关节约定 & 参与检查的关节名、单位、方向、零位和允许范围 \\
+    TF 与显示 & Fixed Frame、模型来源、参与检查的父帧与子帧；\code{view_frames} 或 \code{tf2_echo} 的结果 \\
+    时间与通信 & \code{use_sim_time} 取值、QoS 设置及是否出现过期提示 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+记录应尽量使用可核对的证据，而不是只保留最终截图。截图能说明“当时看到了什么”，但节点名、话题名、时间戳和 TF 查询结果才说明“为什么会这样”。如果问题最终来自控制器参数或机械限位，也应把显示层的检查结果与控制层的结论分开记录，避免后来的人重复检查已经排除的环节。
+

@@ -18,11 +18,11 @@
 
 | 中文标准术语 | 英文对照 | 代码常用词根 | 备注 |
 |---|---|---|---|
-| 履带底盘 | Tracked Base / Undercarriage | `base` | 地面投影系按 REP-105 用 `base_footprint` |
+| 履带底盘 | Tracked Base / Undercarriage | `base` | 第 5 章简化模型以 `base_link` 为 URDF 根，不另设 `base_footprint` |
 | 回转平台 | Turret / Swing Platform | `turret` | 绕 $+Z$ 轴回转 |
 | 动臂（大臂） | Boom | `boom` | 首次出现可括注“（俗称大臂）”，后文统一称“动臂” |
 | 斗杆（小臂） | Arm / Stick | `arm` | 首次出现可括注“（俗称小臂）”，后文统一称“斗杆” |
-| 铲斗 | Bucket | `bucket` | 末端齿尖称“铲斗齿尖”（`bucket_tip`） |
+| 铲斗 | Bucket | `bucket` | 末端齿尖称“铲斗齿尖”；第 5 章 URDF 的末端固定工具参考系名为 `ee_site` |
 | 矿山沙盘 | Mining Sandpit | `sandpit` | 实验室桌面级作业验证场景 |
 | 减人增安 | Reducing Personnel & Enhancing Safety | — | 矿山无人化课程思政与行业背景关键词 |
 

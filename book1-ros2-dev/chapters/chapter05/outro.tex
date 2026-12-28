@@ -1,0 +1,71 @@
+\chapterfaq
+
+\begin{enumerate}
+  \item \textbf{TF 查询失败时，应先从哪几层排查？}
+
+  先查数据源：\code{ros2 topic hz /joint_states} 是否有数据，节点是否在同一通信域和网络下；再查广播：\code{/tf} 与 \code{/tf_static} 是否在发布，frame 名是否与查询一致；最后查时间与拓扑：时间戳、父子方向、\code{lookup_transform} 与 \code{tf2_echo} 的源/目标顺序，以及静态边是否漏发。
+
+  \item \textbf{为什么静态变换只发一次就可以？}
+
+  静态关系不随时间变化，应使用 \code{StaticTransformBroadcaster} 或 \code{static_transform_publisher} 发布一次。\code{/tf_static} 的持久化 QoS 会让晚启动的监听者也能收到这条边。同一对父子关系不要同时由命令行工具和自写节点重复发布。
+
+  \item \textbf{URDF 报 parent/child 缺失、XML 语法错误或环，应如何处理？}
+
+  URDF 中每个非根 link 只能有一个父 joint。应先按 \code{check_urdf} 的报错修复模型，再启动 \code{robot_state_publisher} 和 RViz2；错误模型不会因为启动更多节点而变正确。
+
+  \item \textbf{语义角零位偏置放在 URDF 还是适配层？}
+
+  只能放在一处：要么在 URDF 的 joint \code{origin} 中吸收，要么在关节状态适配层换算，不能两处同时叠加。
+
+\item \textbf{RViz2 里的模型还能跟着滑块动，接上真机后设备不动，第一步查什么？}
+
+  先确认 \code{/joint_states} 有几个发布端。运行 \code{ros2 topic info /joint_states -v}，再配合 \code{ros2 node list} 看 \code{joint_state_publisher_gui} 是否还在。设备驱动运行时，\code{/joint_states} 应当只有一个真实发布者；GUI 和驱动同时发布时，模型会在调试值和真实值之间来回切换，看起来像“模型在动、设备不动”。随后再检查驱动是否启动、是否使能、是否满足控制权条件。
+
+  \item \textbf{\code{/robot_description} 话题存在，RViz2 里却没有模型，先查什么？}
+
+  先看 RobotModel 的模型来源是 Topic 还是 File，以及 RViz2 与机器人状态发布器是否使用同一份 URDF。Topic 方式下，机器人状态发布器以 transient local 方式发布 \code{/robot_description}；发布端和订阅端的 Durability 不一致时，话题会出现在列表里，RViz2 却收不到模型。运行 \code{ros2 topic info /robot_description -v} 查看 QoS，再检查机器人状态发布器是否已经启动。使用 File 方式时，要确认 RViz2 读到的文件就是当前模型版本。
+
+  \item \textbf{TF 树里缺少某个连杆，应该从哪里查起？}
+
+  先运行 \code{ros2 run tf2_tools view_frames} 看树的根、叶和断点，再用 \code{ros2 run tf2_ros tf2_echo base_link boom_link} 检查具体变换。缺链常见于关节名称不一致、\code{/joint_states} 没有更新，或机器人状态发布器没有收到对应关节状态。若模型描述和关节状态都完整，再检查 Fixed Frame 和 TF Prefix；不要通过修改 Fixed Frame 去掩盖断链。
+
+  \item \textbf{关节角度整体偏移或方向相反，是模型错了吗？}
+
+  不一定。方向相反通常与驱动输出符号或 URDF 关节轴方向有关，整体偏移则优先检查单位、零点以及 \code{joint} 的 \code{origin}。在允许范围内选择单个关节做低速核对，比较 \code{/joint_states} 中的 \code{position}、\code{tf2_echo} 结果和 RViz2 画面。换算和零点处理应放在驱动或适配层，URDF 中保留模型自身的关节零点，两处不要重复加偏置。
+\end{enumerate}
+
+\begin{chapterproblems}
+  \item \textbf{【5.1】} 设 $q_{\mathrm{turret}}=90^\circ$，$q_{\mathrm{boom}}=-30^\circ$，忽略平移与零位偏置。取动臂坐标系中的点 $(0.60,0,0)^{\top}\,\mathrm m$，求它在底盘坐标系中的位置。
+  \item \textbf{【5.1】} 转台绕 $+z$ 转过 $60^\circ$。按 ROS 2 的字段顺序 \texttt{(x,y,z,w)} 写出对应的四元数；并写出它绕 $+z$ 的旋转矩阵。
+  \item \textbf{【5.1】} 旋转矩阵 ${}^A_B\mathbf R$ 必须满足哪两个条件？为什么满足这两个条件后，行列式就等于 $+1$？
+  \item \textbf{【5.2】} 在代码里写出查询“\texttt{turret\_link} 在 \texttt{world} 中的位姿”的 \texttt{lookup\_transform} 调用（参数填具体字符串）；再用 \texttt{tf2\_echo} 写出等价的命令行。
+  \item \textbf{【5.2】} \texttt{world}$\to$\texttt{base\_link} 是常量。为什么用 \texttt{StaticTransformBroadcaster} 发布，而不用 10 Hz 定时器反复调用 \texttt{TransformBroadcaster}？请从时间语义和晚到监听者两方面回答。
+  \item \textbf{【5.2】} 学生把 \texttt{header.frame\_id} 写成 \texttt{turret\_link}、把 \texttt{child\_frame\_id} 写成 \texttt{base\_link}，其余平移和四元数照抄原先的 \texttt{base\_link}$\to$\texttt{turret\_link} 消息。这条消息表示的位姿是否正确？能否直接用于查询 \texttt{turret\_link} 在 \texttt{base\_link} 中的位姿？
+  \item \textbf{【5.3】} Xacro 中的 \texttt{\$\{boom\_length/2\}} 与 ROS 2 节点参数 \texttt{ros2 param set} 改变的量有什么本质区别？修改动臂长度后需要重做哪几步？
+  \item \textbf{【5.3】} 在 5.1 节的语义角约定下，若希望 URDF 的关节变量直接等于语义角 $q_{\mathrm{arm}}$（含 $+90^\circ$ 偏置），\texttt{arm} 关节的 \texttt{<origin>} 的 \texttt{rpy} 应怎样写？若不这样写，另一个应该做偏移的位置在哪里？
+  \item \textbf{【5.3】} 真实的 Joule 0 有液压缸、四连杆闭链和多种属具。为什么不能把全部结构原样写进本节这个 URDF 树？本节的哪些用途是可信的，哪些用途必须交给 MuJoCo 等完整模型？
+\item \textbf{【5.4】} 只启动 \code{robot_state_publisher}，能否在 RViz2 中看到随关节变化的模型？还需要哪些节点或数据？
+  \item \textbf{【5.4】} 真机运行时，如果 \code{joint_state_publisher_gui} 没有停止，模型会出现什么现象？如何用命令确认？
+  \item \textbf{【5.4】} 设备驱动只发布部分关节，而 URDF 中还有未发布的可动关节，RViz2 中会出现什么现象？应当怎样检查？
+  \item \textbf{【5.5】} 某机器人模型的旋转关节显示角度整体偏移，但方向正确。请从关节状态消息和 URDF 约定两个角度分析可能原因，并给出检查方法。
+  \item \textbf{【5.5】} 使用仿真时，哪些节点需要设置 \code{use_sim_time}？如果只给其中一个节点设置，可能在 RViz2 或 TF 查询中看到什么现象？
+  \item \textbf{【5.5】} RViz2 中模型能随 \code{joint_state_publisher_gui} 运动，但接上真机后设备不动。请说明先检查哪些话题和节点，以及如何判断问题在状态源还是显示配置。
+\end{chapterproblems}
+
+\begin{answerhints}
+  \item ${}^{\mathrm{base}}\mathbf p=\mathbf R_z(90^\circ)\mathbf R_y(-30^\circ)(0.60,0,0)^{\top}\approx(0,0.51962,0.30000)^{\top}\,\mathrm m$。
+  \item $q=(0,0,\sin30^\circ,\cos30^\circ)=(0,0,0.5,0.86603)$；旋转矩阵为 $\mathbf R_z(60^\circ)$。
+  \item 满足正交性 $( {}^A_B\mathbf R)^{\top}{}^A_B\mathbf R=\mathbf I$ 与右手性 $\det({}^A_B\mathbf R)=+1$；正交矩阵的行列式只能为 $\pm1$，后者排除镜像反射。
+  \item \texttt{buffer.lookup\_transform("world", "turret\_link", Time())}；命令行 \texttt{ros2 run tf2\_ros tf2\_echo turret\_link world}。
+  \item 静态变换不随时间改变，用 \texttt{/tf\_static} 的持久化机制发一次即可；高频重发既浪费带宽，也在语义上把常量误当作动态量。持久化使晚到的监听者也能收到，不需要等在广播之前启动。
+  \item 不正确。消息的 \texttt{header.frame\_id} 是父、\texttt{child\_frame\_id} 是子；按这种写法，数据被解释为 \texttt{base\_link} 在 \texttt{turret\_link} 中的位姿，即反向变换。要查询 \texttt{turret\_link} 在 \texttt{base\_link} 中，应把父子改回来（或在数学上正确求逆），不能只改名字而沿用原数值。
+  \item Xacro 属性在生成 URDF 前被替换，展开后即消失；ROS 2 参数在运行时由节点持有。改长度要改 Xacro（或传 arg），重新生成并交给 \texttt{robot\_state\_publisher}/RViz2 重新加载验证，不能通过 \texttt{ros2 param set} 改模型。
+  \item \texttt{rpy="0 \$\{-arm\_zero\_rad\} 0"}。也可保持 origin 的 pitch 为零，而在 \texttt{JointState} 适配层把几何相对角加 $90^\circ$；只在一处做。
+  \item URDF 的 link--joint 结构是树，不能表达带多个父连杆和闭环约束的液压四连杆；本节模型仅用于主链的坐标变换、状态驱动、可视化与 TF 检查。闭链约束、液压缸行程/受力与属具精确运动学应使用平台提供的 MuJoCo 等完整模型（7.5 节）。
+\item 不能。机器人状态发布器需要 \code{/joint_states} 才能计算可动关节的变换；只启动它时，可动关节没有状态输入。还需要关节状态发布器或设备驱动提供状态，并确认 \code{robot_description} 已正确加载。
+  \item 模型会在两组状态之间交替，姿态可能跳动或与设备不一致。用 \code{ros2 topic info /joint_states -v} 查看发布者数量，用 \code{ros2 node list} 查找调试节点；真机运行时停止 GUI，只保留设备驱动。
+  \item 未被发布的关节得不到更新，对应链路可能缺少变换，RViz2 中会出现连杆缺失或停在初始姿态。检查驱动是否只发布部分关节，确认是否有适配节点汇总，并核对 URDF 中的关节名；不能为了显示而重新打开 GUI。
+  \item 先确认消息中的 \code{position} 是弧度还是角度，再核对驱动零点和 URDF 的关节 \code{origin}。方向正确而整体偏移，说明符号大致一致，问题更可能在零点或单位换算；用 \code{tf2_echo} 和单个关节低速核对定位，并只在驱动/适配层或 URDF 其中一处修正。
+  \item 机器人状态发布器、TF 查询节点、RViz2 以及其他参与 TF 的节点都需要使用同一时间源。只给其中一个节点设置 \code{use_sim_time}，会出现 TF 时间戳不一致、查询过期、显示停在旧姿态或查询不到指定时刻等问题；仿真时还要确认 \code{/clock} 正常发布。
+  \item 先用 \code{ros2 topic info /joint_states -v} 和 \code{ros2 node list} 看是否仍有 GUI 在发布，再确认设备驱动是否启动、使能并取得控制权。停止 GUI 后模型是否还更新、驱动是否发布消息，是判断问题来自状态源还是显示配置的关键。
+\end{answerhints}
