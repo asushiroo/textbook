@@ -6,7 +6,7 @@
 
 \begin{introduction}[本节学习目标]
   \item 设计订阅与定时显示分离的节点，用互斥锁保护同一帧的关节读数。
-  \item 用 ROS~2 命令行和定时器的调用信息，区分通信不匹配、回调延迟和重复观测。
+  \item 用 ROS~2 命令行和定时回调的启动间隔，区分通信不匹配、回调延迟和重复观测。
 \end{introduction}
 
 \subsection{定时器的基本原理与使用}
@@ -38,10 +38,7 @@ self.timer = self.create_timer(0.5, self.report)
 \end{table}
 
 \keypoint{何时开始显示？}
-如果希望收到第一条有效消息后才开始计时，在 \href{https://github.com/ros2/rclpy/blob/lyrical/rclpy/rclpy/node.py#L2259-L2296}{ROS~2 Lyrical} 中可以给 \code{create_timer} 加上 \code{autostart=False}，并在首条有效消息到达时调用一次 \code{reset()}。若每隔 0.2~s 收到一条消息就重置一次，周期为 0.5~s 的定时器便一直等不到到期。遇到这种情况，先查 \code{reset()} 的调用位置。
-
-\smallskip
-\noindent{\small\textcolor{structurecolor}{\textbf{毕业要求对应关系}}\quad 节点与缓存设计对应指标点 3（设计/开发解决方案），调试与验证对应指标点 5（使用现代工具）。}
+如果希望收到第一条有效消息后才开始计时，在 \href{https://github.com/ros2/rclpy/blob/jazzy/rclpy/rclpy/node.py#L1588-L1617}{ROS~2 Jazzy} 中可以给 \code{create_timer} 加上 \code{autostart=False}，并在首条有效消息到达时调用一次 \code{reset()}。若每隔 0.2~s 收到一条消息就重置一次，周期为 0.5~s 的定时器便一直等不到到期。遇到这种情况，先查 \code{reset()} 的调用位置。
 
 
 \ifdefined\ReviewMode\ifdefstring{\ReviewMode}{section}{\clearpage}{}\fi
@@ -107,7 +104,7 @@ count=1  state=ready
 
 \subsection{执行器调度与定时回调延迟}
 
-在本例中，\code{rclpy.spin(node)} 默认使用\href{https://github.com/ros2/rclpy/blob/lyrical/rclpy/rclpy/__init__.py#L130-L135}{单线程执行器}。假如 \code{report} 等待文件写入，消息即使已经可读，\code{on_state} 也要等它返回。两个回调都没有指定回调组，因而同属节点默认的互斥回调组。即使改用多线程执行器，这两个回调仍须串行运行。
+在本例中，\code{rclpy.spin(node)} 默认使用\href{https://github.com/ros2/rclpy/blob/jazzy/rclpy/rclpy/__init__.py#L89-L98}{单线程执行器}。假如 \code{report} 等待文件写入，消息即使已经可读，\code{on_state} 也要等它返回。两个回调都没有指定回调组，因而同属节点默认的互斥回调组。即使改用多线程执行器，这两个回调仍须串行运行。
 
 \begin{figure}[htbp]
 \centering
@@ -146,27 +143,25 @@ count=1  state=ready
 
 \textbf{解}\quad 到线程空闲时，订阅回调已等了 0.6~s，下一次定时回调已推迟 0.3~s。图中下半部分给出定时回调先执行的一种顺序，因此这次显示的仍是旧计数。多个回调同时就绪时，不能只凭就绪时间推断执行次序。
 
-\keypoint{怎样量出这段延迟？}
-在脚本目录执行 \code{cp status_demo.py status_timer.py}，只修改副本。在文件开头添加下面两行，在构造方法中紧接 \code{self.count = 0} 添加同级语句 \code{self.pause_once = False}，再用代码清单~\ref{lst:03-04-delay} 替换类内的 \code{report} 方法。保留参数的 \code{TimerInfo} 类型标注，执行器据此传入定时器调用信息。
-\begin{lstlisting}[style=terminal,language=Python]
-from time import sleep
-from rclpy.timer import TimerInfo
-\end{lstlisting}
+\keypoint{怎样观察阻塞的影响？}
+执行 \code{cp status_demo.py status_timer.py}，在副本开头添加 \code{import time}。在构造方法的 \code{self.count = 0} 后加入 \code{self.prev_ns = None} 和 \code{self.pause_once = False}，各占一行。用代码清单~\ref{lst:03-04-delay} 替换原来的 \code{report} 方法。
+
 \begingroup
 \renewcommand{\lstlistingname}{代码清单}
 \renewcommand{\thelstlisting}{\thechapter-\arabic{lstlisting}}
-\begin{lstlisting}[style=bookcode,language=Python,basicstyle=\linespread{1.05}\footnotesize\ttfamily,captionpos=t,caption={记录定时偏差并模拟一次阻塞},label={lst:03-04-delay}]
-    def report(self, info: TimerInfo):
-        dt = info.actual_call_time - info.expected_call_time
-        late_ms = dt.nanoseconds / 1e6
-        self.get_logger().info(f'count={self.count}  late_ms={late_ms:.1f}')
+\begin{lstlisting}[style=bookcode,language=Python,basicstyle=\linespread{1.05}\footnotesize\ttfamily,captionpos=t,caption={测量相邻回调的启动间隔并模拟一次阻塞},label={lst:03-04-delay}]
+    def report(self):
+        now = time.monotonic_ns()
+        gap = '-' if self.prev_ns is None else f'{(now - self.prev_ns) / 1e6:.1f}'
+        self.prev_ns = now
+        self.get_logger().info(f'count={self.count}  gap_ms={gap}')
         if self.pause_once:
             self.pause_once = False
-            sleep(0.8)
+            time.sleep(0.8)
 \end{lstlisting}
 \endgroup
 
-\code{late_ms} 是\href{https://github.com/ros2/rcl/blob/lyrical/rcl/src/rcl/timer.c#L260-L292}{定时器实际调用时刻相对预期时刻的偏差}，单位为毫秒。若将初始化时的开关改为 \code{True}，第一次回调会先输出，再等待 0.8~s。要观察这次等待的影响，应看\textbf{下一行}的偏差。测量回调自身的耗时则要在入口和返回前分别读取 \code{time.monotonic_ns()}，用两次读数之差估计。
+在 \href{https://github.com/ros2/rclpy/blob/jazzy/rclpy/rclpy/executors.py#L423-L429}{ROS~2 Jazzy} 中，执行器调用定时回调时不传入时间参数。这里用单调时钟记录每次进入回调的时刻。首次没有上次读数，\code{gap_ms} 显示短横线。此后两次读数之差除以 $10^6$，得到以毫秒为单位的启动间隔。它与预设周期之差反映间隔的变化，不能直接当作本次回调相对到期时刻的延迟。
 
 
 \ifdefined\ReviewMode\ifdefstring{\ReviewMode}{section}{\clearpage}{}\fi
@@ -246,12 +241,12 @@ from rclpy.timer import TimerInfo
 
 \subsection{课堂练习　排查显示未更新的原因}
 
-\lab 在同一台计算机上做两组对照。第一组只改变服务质量策略（QoS）中的发布端可靠性，观察计数。第二组只改变定时回调是否等待，观察调用偏差。全程使用标准消息 \code{std_msgs/msg/String}，无需连接挖掘机或安装设备接口包。
+\lab 在同一台计算机上做两组对照。第一组只改变服务质量策略（QoS）中的发布端可靠性，观察计数。第二组只改变定时回调是否等待，观察回调启动间隔。全程使用标准消息 \code{std_msgs/msg/String}，无需连接挖掘机或安装设备接口包。
 
 \keypoint{1．准备两个终端。}
-在保存两个脚本的目录中打开 Bash 终端 A 和 B。以 ROS~2 Lyrical 和 Fast DDS 为例，两端分别执行以下命令。若 51 已被占用，统一换用一个空闲的通信域。
+在保存两个脚本的目录中打开 Bash 终端 A 和 B。以 ROS~2 Jazzy 和 Fast DDS 为例，两端分别执行以下命令。若 51 已被占用，统一换用一个空闲的通信域。
 \begin{lstlisting}[style=terminal,language=bash]
-source /opt/ros/lyrical/setup.bash
+source /opt/ros/jazzy/setup.bash
 export ROS_DOMAIN_ID=51
 export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
 export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
@@ -269,7 +264,7 @@ ros2 topic info -v /lab/status
 ros2 topic pub -r 5 --qos-reliability best_effort \
   /lab/status std_msgs/msg/String "{data: ready}"
 \end{lstlisting}
-A 仍然按时显示，计数却保持为 0。说明定时回调能运行，但订阅端的\href{https://github.com/ros2/rmw_dds_common/blob/lyrical/rmw_dds_common/src/qos.cpp#L104-L116}{可靠性要求}高于这个发布端所提供的能力。在 B 按 \code{Ctrl+C}，保持 A 运行，改用下面的命令。
+A 仍然按时显示，计数却保持为 0。说明定时回调能运行，但订阅端的\href{https://github.com/ros2/rmw_dds_common/blob/jazzy/rmw_dds_common/src/qos.cpp#L104-L116}{可靠性要求}高于这个发布端所提供的能力。在 B 按 \code{Ctrl+C}，保持 A 运行，改用下面的命令。
 \begin{lstlisting}[style=terminal,language=bash]
 ros2 topic pub -r 5 --qos-reliability reliable \
   /lab/status std_msgs/msg/String "{data: ready}"
@@ -281,11 +276,11 @@ count=3    count=5    count=8    count=10    count=13    count=15
 上面只摘录了各行中的计数字段。观察结束后，先在 B、再在 A 按 \code{Ctrl+C}。
 
 \keypoint{3．只改变定时回调的耗时。}
-保持 B 停止发布。确认 \code{status_timer.py} 的初始化开关为 \code{False}，在 A 运行以下命令，记录前 6 行的 \code{late_ms}，按 \code{Ctrl+C} 退出。
+保持 B 停止发布。确认 \code{status_timer.py} 的初始化开关为 \code{False}，在 A 运行以下命令，记录前 6 行的 \code{gap_ms}，按 \code{Ctrl+C} 退出。
 \begin{lstlisting}[style=terminal,language=bash]
 python3 status_timer.py
 \end{lstlisting}
-只把初始化方法中的 \code{self.pause_once} 改为 \code{True}，保留 \code{report} 中将开关复位的语句。重新运行，比较两次的第二行，再看后面几行是否回到平时的范围。此时没有发布者，计数保持为 0 是预期现象。
+只把初始化方法中的 \code{self.pause_once} 改为 \code{True}，保留 \code{report} 中将开关复位的语句。首次回调输出后会等待 0.8~s。重新运行，比较两次的第二行，再观察后续间隔。此时没有发布者，计数保持为 0 是预期现象。
 
 
 \ifdefined\ReviewMode\ifdefstring{\ReviewMode}{section}{\clearpage}{}\fi
@@ -302,7 +297,7 @@ python3 status_timer.py
 \midrule
 Best Effort 发布 & 连续多行 \code{count=0} & 定时输出仍在继续，订阅端要求 Reliable，双方无法匹配。\\
 Reliable 发布 & 稳定后相邻计数差通常为 2 或 3 & 计数持续增长，说明订阅回调正在处理新消息。\\
-首次回调等待 0.8~s & 第二行的 \code{late_ms} 与未等待时相比明显增大 & 周期为 0.5~s，理想情况下下一次调用约晚 300~ms。该值用于比较，不能当作固定阈值。\\
+首次回调等待 0.8~s & 第二行的 \code{gap_ms} 从约 500 增至约 800 & 首次回调占用线程，下一次回调只能等它返回。两次启动的间隔比设定周期长约 300~ms。\\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -316,7 +311,7 @@ Reliable 发布 & 稳定后相邻计数差通常为 2 或 3 & 计数持续增长
 \midrule
 定时输出完全消失 & 确认已进入 \code{spin}，检查定时器是否被取消、反复重置，或线程被长时间占用。\\
 改用 Reliable 后计数仍为 0 & 核对两端域号、话题名和消息类型，再用 \code{ros2 topic info -v /lab/status} 检查端点。\\
-看不到 \code{late_ms} & 核对文件名、\code{TimerInfo} 的导入与形参标注，确认替换的是类内原有的 \code{report} 方法。\\
+看不到 \code{gap_ms} 数值 & 首行显示短横线是正常的。若后续仍无数值，核对脚本名，检查是否在每次回调中都把 \code{self.prev_ns} 重置为 \code{None}。\\
 收到状态消息，角度不变 & 核对 \code{source_monotonic_ns} 是否推进。重复观测不能证明关节静止。\\
 \bottomrule
 \end{tabularx}
@@ -328,7 +323,7 @@ Reliable 发布 & 稳定后相邻计数差通常为 2 或 3 & 计数持续增长
 \chkbox\ 只在通过校验的观测时间戳递增时，更新本机记录的新帧到达时刻。超时应标记过期。两台机器的单调时钟起点不同，不可直接相减。现场不运行阻塞试验，不发送运动指令。
 \end{boundarybox}
 
-\keypoint{本节小结}\quad 计数说明订阅回调处理了多少条消息，定时偏差反映调用是否及时，观测时间戳帮助判断数据是否更新。锁可以保证读到完整的一帧，却不能保证它足够新鲜。
+\keypoint{本节小结}\quad 计数说明订阅回调处理了多少条消息，启动间隔反映刷新节奏是否稳定，观测时间戳帮助判断数据是否更新。锁可以保证读到完整的一帧，却不能保证它足够新鲜。
 
 \keypoint{思考与练习}\quad
 （1）把显示周期改为 1~s，稳定接收 5~Hz 的消息，相邻计数差约为多少？
@@ -337,4 +332,4 @@ Reliable 发布 & 稳定后相邻计数差通常为 2 或 3 & 计数持续增长
 \textbf{参考答案}\quad （1）约为 5。（2）更新两次，第二条消息与第一条对应同一次观测。
 
 \keypoint{AI+X 拓展}\quad
-假设图像识别耗时偶尔超过刷新周期，怎样判断界面显示的是新结果还是上一帧的识别结果？请设计一条同时记录原始帧标识、推理耗时和定时偏差的日志，说明各字段能排除哪一种误判。
+假设图像识别耗时偶尔超过刷新周期，怎样判断界面显示的是新结果还是上一帧的识别结果？请设计一条同时记录原始帧标识、推理耗时和回调启动间隔的日志，说明各字段能排除哪一种误判。
