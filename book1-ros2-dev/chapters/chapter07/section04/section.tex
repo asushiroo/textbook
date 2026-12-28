@@ -1,0 +1,272 @@
+\section{\texorpdfstring{\texttt{ros2\_control}}{ros2\_control} 硬件抽象与控制器管理框架概览}
+\label{sec:07-04}
+
+\subsection{模型动了，能证明控制器工作了吗}
+
+到这里，我们连驱动都没启动，RViz2 中的铲斗却能动。这正好给出了一个反例。只要模型有几何描述，又收到了随时间变化的关节位置，显示程序就可以算出各连杆的位姿。要判断控制器是否工作，还得去看另一条路径。
+
+设想把动臂从真机换成仿真。上层程序想读的是动臂角，真机底层也许要先换算编码器计数，仿真则从物理引擎的状态中取值。如果每个上层程序都要分别处理这两种读法，换一次设备就要改许多节点。\code{ros2_control} 让硬件组件向上提供具名接口，由控制器使用这些接口。先看图~\ref{fig:07-04-cycle}，再读接口名。
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\footnotesize]
+  \node[block,text width=30mm] (hw) at (0,0) {硬件组件\\真机或仿真后端};
+  \node[topicbox,text width=34mm] (s) at (5,1.15) {状态接口\\\texttt{boom\_joint/position}};
+  \node[block,text width=31mm] (ctrl) at (10,0) {控制器\\\texttt{update()}};
+  \node[topicbox,text width=34mm] (u) at (5,-1.15) {命令接口\\\texttt{boom\_joint/velocity}};
+  \draw[flow] (hw.north) |- node[pos=.68,above]{\texttt{read()}} (s.west);
+  \draw[flow] (s.east) -| node[pos=.30,above]{读状态} (ctrl.north);
+  \draw[ctrlflow] (ctrl.south) |- node[pos=.68,below]{写目标} (u.east);
+  \draw[ctrlflow] (u.west) -| node[pos=.3,below]{\texttt{write()}} (hw.south);
+\end{tikzpicture}
+\caption{以读取动臂位置、写入速度目标为例的一个控制周期}
+\label{fig:07-04-cycle}
+\end{figure}
+
+沿图上方看，硬件组件取回当前读数，更新\keypoint{状态接口}（State Interface）。控制器在更新阶段读状态、处理参考输入，按自己的算法计算输出。沿下方返回，控制器把目标写进\keypoint{命令接口}（Command Interface），硬件组件再把它交给设备或仿真后端。不同控制器需要的状态量不同，图中给出的是一种可能的组合。
+
+把这个过程组织起来的有两个管理者。资源管理器（Resource Manager）负责加载和管理硬件组件，登记可用的接口。控制器管理器（Controller Manager）组织读、更新、写的循环，管理控制器的生命周期和接口使用关系。一个控制器可能已经装进内存，却还没有激活；它要用的接口也可能已经被另一个控制器占用。
+
+\paragraph{读懂斜杠两边的名字}
+\code{boom_joint/position} 左边是关节名，右边是物理量。这里的斜杠用于命名框架内部的资源。若在终端里对它运行 \code{ros2 topic echo}，不一定有任何结果。外部节点一般通过状态广播器发布的话题读取相应的值。
+
+\begin{table}[htbp]
+\centering\small
+\caption{同一动臂在三个层次上的表示}
+\label{tab:07-04-level}
+\begin{tabularx}{\linewidth}{L{0.16\linewidth}L{0.32\linewidth}Y}
+\toprule
+所在层次 & 例子 & 应核对什么\\
+\midrule
+模型描述 & \code{boom_joint} & 父子连杆、转轴、正方向与零位\\
+硬件资源 & 状态 \code{boom_joint/position}；命令 \code{boom_joint/velocity} & 方向、单位、可用性、命令接口的占用关系\\
+ROS~2 计算图 & \code{/joint_states} 中与 \code{boom_joint} 同下标的位置 & 发布者、消息类型、时间戳、QoS 与数组对应关系\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+第 5 章的 \code{robot_state_publisher} 负责从关节位置和模型计算坐标变换。名字相近的 \code{joint_state_broadcaster} 则从控制框架的状态接口读取数据，通常发布到 \code{/joint_states}；启用局部话题选项后，话题可能位于广播器的命名空间下。前者消费关节状态，后者提供关节状态。看到标准话题，还需查清究竟是广播器、适配器、仿真桥还是播放器在发。
+
+\subsection{从配置文件找到动臂的读写接口}
+
+沿着表~\ref{tab:07-04-level} 再走一步。假如在一份配置里搜索 \code{velocity}，搜到了两处。只凭这个词，能确定控制器可以写入速度目标吗？请打开 \code{examples/ch07/boom_interfaces.xacro}，先圈出两处 \code{velocity} 左边的标签。
+
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{Xacro\quad 声明动臂读写接口}{boom\_interfaces.xacro}
+\begin{lstlisting}[style=bookSource,language=Xacro]
+<xacro:macro name="boom_io" params="">
+  <joint name="boom_joint">
+    <command_interface name="velocity"/>
+    <state_interface name="position"/>
+    <state_interface name="velocity"/>
+  </joint>
+</xacro:macro>
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+
+第 2 行把三项声明都归到动臂关节。第 3 行给出可写的目标量，第 4、5 行给出可读的位置和速度。二者方向不同。Xacro 宏定义只说明展开后会产生哪段 XML。这里没有调用宏、加载硬件插件或启动设备。教材将这一小段单列出来，便于专门检查接口名称。
+
+再看 \code{controllers_reading.yaml}。这次从最后一行往上读，看看谁要用刚才的关节。
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{YAML\quad 配置管理器与控制器}{controllers\_reading.yaml}
+\begin{lstlisting}[style=bookSource,language=YAML]
+controller_manager:
+  ros__parameters:
+    update_rate: 100
+    joint_state_broadcaster:
+      type: joint_state_broadcaster/JointStateBroadcaster
+    boom_velocity:
+      type: velocity_controllers/JointGroupVelocityController
+boom_velocity:
+  ros__parameters:
+    joints: [boom_joint]
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+
+末行的 \code{boom_joint} 要与上方 Xacro 宏中的名称一致。上一层 \code{boom_velocity} 是本例给控制器取的名字。它在文件里出现两次：第一次由管理器登记控制器类型，第二次作为节点名接收自身参数。这里使用的\href{https://control.ros.org/jazzy/doc/ros2_controllers/velocity_controllers/doc/userdoc.html}{关节组速度控制器}要求速度命令接口。只把位置状态提供给它，不能满足这个要求。
+
+第 3 行指定管理器的更新率为 $100\,\mathrm{Hz}$，对应的目标周期是 $10\,\mathrm{ms}$。这一行不能用来证明某次循环真的在 $10\,\mathrm{ms}$ 内完成，也不能据此填写关节话题的实测频率。
+
+\lab 重新激活第 7.2 节建立的 Python 虚拟环境，进入 \code{examples/ch07}，运行随附的静态检查程序。程序读取这两个教学文件，不连接 ROS~2 网络。
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{终端\quad 静态检查接口}{Bash}
+\begin{lstlisting}[style=bookCommand]
+python check_interfaces.py
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+检查程序先从宏定义中读取关节名，再按控制器的配置核对读写方向。
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{输出摘录\quad 动臂接口与更新率}{check\_interfaces.py}
+\begin{lstlisting}[style=bookOutput]
+joint=boom_joint state=position,velocity command=velocity
+controller=boom_velocity update_rate=100 Hz (configuration only)
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+
+第一行把可读和可写的量分栏列出，第二行给出控制器名和配置值。现在复制一份 Xacro 文件，只删除副本中的 \code{command_interface} 那一行，保留两行状态声明。假定副本名为 \code{no_command.xacro}，再运行：
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{终端\quad 检查缺少命令接口的副本}{Bash}
+\begin{lstlisting}[style=bookCommand]
+python check_interfaces.py --xml no_command.xacro
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+这次只替换接口声明文件，保持控制器参数不变。请看报错的最后一行。
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{输出摘录\quad 缺少速度命令接口}{ValueError}
+\begin{lstlisting}[style=bookOutput]
+ValueError: missing command: boom_joint/velocity
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+
+\checkresult 报错指出缺少的是命令接口。此时搜索文件仍能找到 \code{velocity}，恰好说明只查关键字会漏掉接口方向。这个程序只检查本例约定的宏和参数，不能替代 Xacro 展开和运行时查询。用 \code{deactivate} 退出虚拟环境，再在已加载 Jazzy 的终端核查管理器。
+
+\subsection{沿着管理器的服务查接口}
+
+\paragraph{用一个模拟关节看清谁在读、谁在写}
+上一步删掉一行配置，检查程序就发现了问题。现在把配置放回去，能否看到速度命令接口已经有人在用？我们把这个问题交给运行中的控制器管理器。
+
+这次只保留一个动臂关节。打开 \code{mock.urdf}，找到下面这段声明。关节名称与前面的练习一致，硬件插件选用 \code{mock_components/GenericSystem}。它在软件中提供读写接口，实验无需连接挖掘机。
+
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{XML\quad 模拟关节与初始位置}{mock.urdf}
+\begin{lstlisting}[style=bookSource,language=Xacro]
+<ros2_control name="TeachingMock" type="system">
+<hardware><plugin>mock_components/GenericSystem</plugin></hardware>
+<joint name="boom_joint">
+<command_interface name="velocity"/>
+<state_interface name="position"><param name="initial_value">0.2</param></state_interface>
+<state_interface name="velocity"/>
+</joint></ros2_control>
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+
+第 4 行声明了速度命令接口，第 5 行把位置初值设为 $0.2\,\mathrm{rad}$。另一个文件 \code{mock.yaml} 将管理器的更新率设为 $100\,\mathrm{Hz}$，只登记关节状态广播器。第 7.4.2 节的 \code{controllers_reading.yaml} 用于读配置，这里不要拿它替换运行参数。
+
+\lab 关闭先前的回放、滑块和驱动节点，在不接入真机的独立开发机上打开三个终端，分别记为 A、B、C。确认已安装 ROS~2 Jazzy 的 \code{robot_state_publisher}、\code{ros2_control} 和 \code{ros2_controllers}。三个终端都进入本章配套目录 \code{examples/ch07}，执行下面的命令。域号 74 用于本例，各组应使用独立的通信域。
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{终端 A、B、C\quad 准备实验环境}{Bash}
+\begin{lstlisting}[style=bookCommand]
+source /opt/ros/jazzy/setup.bash
+export ROS_DOMAIN_ID=74
+export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+unset ROS_STATIC_PEERS ROS_DISCOVERY_SERVER
+ls mock.urdf mock.yaml
+ros2 node list
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+先确认三个终端都能找到模型与参数文件，再核对节点列表。若有其他控制节点或转发桥，先查清来源，不继续启动实验。打开 \code{mock.urdf}，确认硬件插件为 \code{mock_components/GenericSystem}。
+
+\paragraph{第一步：发布模型描述}在终端 A 中读取单关节模型。
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{终端 A\quad 发布单关节模型}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 run robot_state_publisher robot_state_publisher \
+  --ros-args -p robot_description:="$(cat mock.urdf)"
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+这里把文件内容作为参数传给模型发布节点。该节点发布的 \code{/robot_description} 话题为控制器管理器提供模型描述。保持终端 A 运行。
+
+\paragraph{第二步：启动控制器管理器}在终端 B 中指定管理器的参数文件。
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{终端 B\quad 加载模拟硬件与管理器参数}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 run controller_manager ros2_control_node \
+  --ros-args --params-file "$PWD/mock.yaml"
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+终端 B 中的管理器读取参数，收到模型描述后加载模拟硬件。保持终端 B 运行。现在先不启动广播器，到终端 C 查找管理器并核对硬件状态。
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{终端 C\quad 确认管理器与模拟组件}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 service list -t | grep '/list_controllers'
+CM=/controller_manager
+ros2 control list_hardware_components -c "$CM"
+ros2 control list_hardware_interfaces -c "$CM"
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+本例没有设置命名空间。先核对服务名是否为 \code{/controller_manager/list_controllers}，再读组件名、插件名和状态。确认 \code{TeachingMock} 使用模拟插件且已激活。若查不到服务，回到终端 B 检查模型描述是否送达以及参数文件是否正确加载。
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{输出摘录\quad 接口占用判读示例}{ros2\_control}
+\begin{lstlisting}[style=bookOutput]
+command interfaces
+  boom_joint/velocity [available] [unclaimed]
+state interfaces
+  boom_joint/position
+  boom_joint/velocity
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+
+\code{velocity} 出现了两次。命令区的它表示希望动臂以多快的速度转动，状态区的它表示反馈速度。\code{available} 表示接口可用，\code{unclaimed} 表示当下没有控制器占用这一路命令接口。即使位置不断变化，也可能只是仿真场景自带的演示在运动。若读到 \code{claimed}，还要结合控制器清单核实占用者，不能据此推断设备已执行了某个目标。
+
+\paragraph{第三步：启动广播器，读取关节位置}
+保持 A、B 运行，在刚才设置了 \code{CM} 的终端 C 执行：
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{终端 C\quad 激活状态广播器并读取一条反馈}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 run controller_manager spawner joint_state_broadcaster -c "$CM"
+ros2 control list_controllers -c "$CM"
+ros2 control list_hardware_interfaces -c "$CM"
+ros2 topic echo /joint_states --once
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+第一条命令请求加载并激活关节状态广播器。第二条命令用来核对广播器是否处于 \code{active} 状态。把第三条命令的结果和启动广播器前的清单放在一起，观察速度命令接口的占用标记。最后一条命令读取一条关节消息，下面只列出需要核对的两个字段。
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{字段示例\quad 动臂关节的初始位置}{JointState}
+\begin{lstlisting}[style=bookOutput]
+name:
+- boom_joint
+position:
+- 0.2
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+按 \code{name} 中的关节名找到同下标的 \code{position}。本例的动臂位置初值为 $0.2\,\mathrm{rad}$，正是模型中 \code{initial_value} 指定的数值。状态广播器读取反馈，不占用速度命令接口。因此，广播器处于 \code{active} 状态与速度命令接口显示 \code{unclaimed} 可以同时成立。
+
+记录结果后，先在终端 B 按 Ctrl+C 停止管理器，再结束终端 A 的模型发布节点。回到终端 C，执行 \code{ros2 node list} 核对实验节点是否已退出。
+
+\begin{example}[两个程序都叫“速度控制”，改个话题名可以直连吗？]
+第 6 章安全门把关节名和各关节速度写进 \code{sensor_msgs/msg/JointState}。假设仿真环境提供的是速度组控制器，订阅 \code{std_msgs/msg/Float64MultiArray}。把安全门的输出重映射到控制器的命令话题，能否让二者通信？
+\end{example}
+\begin{solution}
+不能。重映射只改变名称。控制器接收一列按配置顺序排列的数，安全门提供的是带名字的数组。即便两边各有四个数，也必须先核对关节集合、排列、单位、方向、时效和停机语义。尚未核清时，维持输出断开。
+\end{solution}
+
+\subsection{先在纸面上完成一次接口验收}
+
+假设控制器配置顺序为回转、动臂、斗杆、铲斗，而上游依次给出了铲斗、动臂、回转、斗杆。用四个容易辨认的字母 $D,B,A,C$ 代替真实数值，按名称重排，结果应为 $A,B,C,D$。若输入中出现两个动臂而没有铲斗，简单的字典转换可能会盖掉一项。下面的函数 在组装字典之前就拒绝重复名称。
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{Python\quad 按目标关节顺序排列标签}{Python}
+\begin{lstlisting}[style=bookSource]
+def reorder(names, tags, expected):
+    if len(names) != len(tags) or len(set(names)) != len(names):
+        raise ValueError('ambiguous input')
+    if len(set(expected)) != len(expected) or set(names) != set(expected):
+        raise ValueError('joint set mismatch')
+    lookup = dict(zip(names, tags))
+    return [lookup[name] for name in expected]
+
+print(reorder(['bucket', 'boom', 'turret', 'arm'],
+              list('DBAC'), ['turret', 'boom', 'arm', 'bucket']))
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+
+运行结果为 \code{['A', 'B', 'C', 'D']}。第一次检查解决一一对应的问题，第二次检查保证既不多也不少，最后才按目标顺序取值。这里故意使用短名称和字母，便于把“数据排序正确”和“数值具有正确物理意义”分开验证。该函数只检验排列，不能用作设备指令适配器。
+
+\paragraph{从更新周期看话题频率}
+假设一次同步循环的读取、更新、写入分别用时 $1.1$、$2.4$ 和 $0.8\,\mathrm{ms}$，管理器设置为 $200\,\mathrm{Hz}$，则每周期可用 $5\,\mathrm{ms}$，剩下 $0.7\,\mathrm{ms}$。若某次读取多耗时 $1\,\mathrm{ms}$，该周期就会超出预算 $0.3\,\mathrm{ms}$。这是给定条件下的演算，实际还要计入调度和其他开销。只看到上层话题约为 $20\,\mathrm{Hz}$，无法反推出内部循环一定用了 $50\,\mathrm{ms}$。
+
+查不到控制器管理器，能否说明仿真状态也读不到？不能。管理器查询检查的是控制框架，状态订阅检查的是 ROS~2 话题。下一节从观察端入手，直接核对它能接收什么。
