@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.16)
+project(timing_lab)
+find_package(ament_cmake REQUIRED)
+install(PROGRAMS experiment.py DESTINATION lib/${PROJECT_NAME} RENAME experiment)
+install(PROGRAMS home.bash DESTINATION lib/${PROJECT_NAME} RENAME home)
+ament_package()
