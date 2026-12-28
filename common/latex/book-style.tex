@@ -64,10 +64,22 @@
   \forcsvlist{\LoadChapterIfPresent}{01,02,03,04,05,06,07,08,09,10,11,12}%
 }
 
+% Use the same optional chapter numbering in section previews and full builds.
+\newcommand{\InputBookSection}[2]{%
+  \IfFileExists{chapters/chapter#1/numbering.tex}{%
+    \begingroup
+      \input{chapters/chapter#1/numbering.tex}%
+      \input{chapters/chapter#1/section#2/section.tex}%
+    \endgroup
+  }{%
+    \input{chapters/chapter#1/section#2/section.tex}%
+  }%
+}
+
 \newcommand{\LoadSectionIfPresent}[2]{%
   \IfFileExists{chapters/chapter#1/section#2/section.tex}{%
     \setcounter{section}{\numexpr#2-1\relax}%
-    \input{chapters/chapter#1/section#2/section.tex}%
+    \InputBookSection{#1}{#2}%
   }{}%
 }
 \newcommand{\AutoLoadSections}[1]{%

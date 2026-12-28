@@ -20,6 +20,7 @@
 \ifdefstring{\ReviewMode}{section}{%
   % Single-section review mode: set exact chapter & section numbers without emitting a blank chapter title page
   \setcounter{chapter}{\numexpr\ReviewChapter\relax}%
+  \InputIfFileExists{chapters/chapter\ReviewChapter/numbering.tex}{}{}%
   \setcounter{section}{\numexpr\ReviewSection-1\relax}%
   \begin{tcolorbox}[
     enhanced,

@@ -1,0 +1,10 @@
+% 仅在第一册第 4 章各节的局部分组内启用。
+\newcommand{\ChFourNumberWithinSection}[1]{%
+  \setcounter{#1}{0}%
+  \csdef{the#1}{\thesection.\arabic{#1}}%
+  \csdef{theH#1}{\theHsection.\arabic{#1}}%
+}
+\ChFourNumberWithinSection{figure}
+\ChFourNumberWithinSection{table}
+\ChFourNumberWithinSection{exam}
+\ChFourNumberWithinSection{tcb@cnt@definition}
