@@ -1,0 +1,283 @@
+\section{局域网拓扑、DDS 发现机制与 \texorpdfstring{ROS\_DOMAIN\_ID}{ROS_DOMAIN_ID} 隔离}
+\label{sec:02-03}
+
+完成系统版本与工作空间检查后，多机通信是连接开发机、Joule~0 与仿真环境的下一道关口。本节围绕三个问题展开：设备之间到底有哪些通道，DDS 节点为什么能够互相发现，以及怎样用域号、RMW 和静态 Peer 把不同车辆、不同小组和仿真环境隔开。
+
+\subsubsection*{本节目标}
+
+\begin{enumerate}
+  \item 能结合实验设备画出开发机、Joule~0 与可选仿真环境之间的局域网拓扑，并区分管理、数据与控制三类通道。
+  \item 能说明 DDS 无中心发现的基本过程和端口规律，解释“同域可见、异域不可见”的原因。
+  \item 能按约定配置 \code{ROS_DOMAIN_ID}、RMW 与发现参数，完成连通性验证、域隔离实验与常见排障。
+\end{enumerate}
+
+\subsection{局域网拓扑}
+\label{sec:02-03-topology}
+
+一个够用的最小拓扑包含三类设备：开发机、Joule~0 车载计算单元和可选的仿真主机。它们经实验室交换机或无线 AP 接入同一 IPv4 网段，如图~\ref{fig:02-03-topology} 所示。
+
+\begin{figure}[htbp]
+  \centering
+  \begin{tikzpicture}[
+    node distance=12mm and 16mm,
+    netnode/.style={block, minimum width=30mm, minimum height=13mm},
+    link/.style={draw=structurecolor, line width=0.8pt},
+    optlink/.style={link, dashed, gray}
+  ]
+    \node[netnode] (dev) {开发机\\SSH、CLI、可视化};
+    \node[netnode, right=of dev] (ap) {交换机或无线 AP\\同一 IPv4 网段};
+    \node[netnode, right=of ap] (joule) {Joule~0 车载单元\\HTTP 网关与 ROS~2 节点};
+    \node[netnode, below=of ap] (sim) {可选仿真主机\\独立域号与独立终端环境};
+
+    \draw[link] (dev) -- (ap);
+    \draw[link] (ap) -- (joule);
+    \draw[optlink] (ap) -- (sim);
+
+    \node[font=\scriptsize, text=structurecolor, above=2mm of ap] {管理、平台服务与 DDS 数据通道可共用网络，但端口和发现范围不同};
+  \end{tikzpicture}
+  \caption{开发机、Joule~0 与可选仿真主机的最小局域网拓扑}
+  \label{fig:02-03-topology}
+\end{figure}
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \caption{实验平台中的主要通道}
+  \label{tab:02-03-channels}
+  \begin{tabularx}{\linewidth}{L{0.18\linewidth}L{0.23\linewidth}L{0.25\linewidth}Y}
+    \toprule
+    通道 & 典型协议与端口 & 主要用途 & 排障提示 \\
+    \midrule
+    管理配置通道 & SSH，TCP 22 & 登录、部署、查看日志、修改配置 & SSH 能连上，不代表 DDS 可见 \\
+    平台服务通道 & HTTP，TCP 8080 & 网关页面、健康检查、设备绑定 & 网页能打开，不代表域号相同 \\
+    DDS 数据与控制通道 & UDP，\(7400+250D\) 起的端口段 & 节点、话题、服务、动作、参数 & 本节重点，按域号隔离 \\
+    时间同步（可选） & NTP/chrony & 多机时间对齐 & 仿真时间在后续仿真章节展开 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+排障时要先判断问题出在哪条通道：“连不上设备”“看不到节点”“能看到节点但收不到数据”并不是同一类问题。前两者可能分别对应 SSH/IP 连通性和 DDS 发现配置，后者则还要继续检查话题类型、QoS 与安全策略。
+
+\begin{remark}
+\textbf{平台案例：为什么用 HTTP 找车，而不是用 DDS 发现？} 在 Joule~0 平台的既有部署中，每台车可独立设置局域网 DDS 域，还可以关闭多播。客户端扫描时先访问固定 8080 网关的 HTTP 健康接口问出域号，再建立定向连接。对 \code{/24} 网段扫描约 \(2.5\,\mathrm{s}\) 是该平台的历史实测值，会随版本、网络设备和在线主机数量变化。若只依靠 DDS 去发现一台域号未知且没有多播的设备，客户端甚至不知道它所在的域，自然无从找起。它的设计启示是：设备发现通道与 DDS 数据通道可以分离；具体端口、接口和扫描行为以设备端当前版本为准。
+\end{remark}
+
+每台设备应具备唯一主机名、固定 IP（静态地址或 DHCP 保留）和明确使用的网卡。双网口设备必须指定 ROS~2 使用哪张网卡，否则节点可能从错误的接口发送发现报文。仿真环境也应使用独立域号与独立终端环境，避免出现“以为在仿真，实际连了真机”的情况。
+
+\begin{boundarybox}[真机网络参数核验]
+文中的 \code{192.168.10.23}、域号 51/52、8080 端口和约 \(2.5\,\mathrm{s}\) 扫描耗时均为教学示例或平台历史记录，不代表所有 Joule~0 设备的出厂默认值。接入实验室网络前，应以设备标签、厂商网络手册和 \code{ip -br addr} 实测结果核对 IP、网卡、网关、RMW 与域号。
+\end{boundarybox}
+
+\subsection{DDS 发现机制}
+\label{sec:02-03-discovery}
+
+ROS~2 通过 RMW 使用 DDS 通信。本教材以当前编写基准中的 \code{rmw_fastrtps_cpp}（Fast DDS）为主；如果设备端统一采用 CycloneDDS，则使用 \code{rmw_cyclonedds_cpp}，基本概念相同。概念上，一个 ROS~2 节点对应一个 DDS 参与者（Participant），发布者和订阅者对应数据写入者与数据读取者（DataWriter/DataReader），话题、服务和动作则落在相应的 DDS 端点上。
+
+与 ROS~1 依赖中心 Master 不同，DDS 采用无中心发现：每个进程启动后自行通告、自行倾听，不需要先启动一个中心节点。这个过程可以概括为四步。
+
+\begin{enumerate}
+  \item \textbf{参与者发现（SPDP，Simple Participant Discovery Protocol）}：参与者周期性地通过组播或单播通告自己的存在、端口和参与者索引，其他参与者据此得知“谁在线”。
+  \item \textbf{端点发现（SEDP，Simple Endpoint Discovery Protocol）}：参与者之间交换各自的话题、类型名和 QoS 信息。
+  \item \textbf{匹配}：话题名、数据类型、QoS 相容，且安全策略允许时，发布端与订阅端才真正匹配，数据开始流动。
+  \item \textbf{租约维持}：发现信息周期性刷新。进程异常退出后，其条目要等租约或活跃性超时才会消失，因此节点图里仍有它，不一定表示进程还活着。
+\end{enumerate}
+
+后加入的节点同样能被已有节点发现，这正是“先启动 talker、后启动 listener 也能通信”的原因。
+
+发现报文如何送达？在当前 ROS~2 版本中，可以用环境变量约束发现范围与静态对端。表~\ref{tab:02-03-discovery-modes} 比较了两种典型方式。
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \caption{两种典型的发现方式}
+  \label{tab:02-03-discovery-modes}
+  \begin{tabularx}{\linewidth}{L{0.17\linewidth}L{0.25\linewidth}L{0.24\linewidth}Y}
+    \toprule
+    方式 & 配置要点 & 优点 & 局限与适用 \\
+    \midrule
+    组播发现（默认） & \code{ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET} & 零配置，即插即用 & 无线 AP 客户端隔离、交换机 IGMP 配置或防火墙可能阻断组播；发现报文可能到达整个本地网段 \\
+    定向发现（静态 Peer） & \code{LOCALHOST} 配合 \code{ROS_STATIC_PEERS} & 只与指定对端建立发现关系，行为可预期 & 两端都要配置，并需绑定正确网卡；静态 Peer 不是身份认证 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+在进程启动前设置以下环境变量；对已经运行的节点，修改环境变量不会自动生效。
+
+\begin{BookPanel}{发现范围配置\quad 子网、本机与静态对端}{Bash}
+\begin{lstlisting}[style=bookCommand]
+# 默认：子网内通过组播自动发现，无需设置
+export ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET
+
+# 只在本机发现
+export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+
+# 跨机，但只与指定对端发现：两端都要设置
+export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+export ROS_STATIC_PEERS='192.168.10.23'
+\end{lstlisting}
+\end{BookPanel}
+
+\code{ROS_STATIC_PEERS} 用分号分隔多个地址，也可以写主机名。\code{OFF} 表示不进行自动发现，不要与静态 Peer 搭配，否则静态对端不会按预期生效；\code{SYSTEM_DEFAULT} 表示不改动 RMW 自身设置。这些自动发现范围变量不被 \code{rmw_zenoh} 支持。Fast DDS 还提供 Discovery Server 机制，适用于更大规模或需要集中管理的网络；本课程先掌握默认组播与静态 Peer 两种方式。
+
+\begin{remark}
+\textbf{平台案例：单播 Peer。} 在 Joule~0 平台的既有部署中，车端可能关闭多播，在 Peer 中写明对端 IP 并指定网卡。若设备端采用 CycloneDDS，需要设置 \code{RMW_IMPLEMENTATION=rmw_cyclonedds_cpp}。配置片段如下，其中网卡名与对端 IP 需按实际环境修改。
+\end{remark}
+
+\begin{BookPanel}{CycloneDDS\quad 单播 Peer 与网卡绑定}{cyclonedds.xml}
+\begin{lstlisting}[style=bookSource,language=XML]
+<?xml version="1.0" encoding="UTF-8"?>
+<CycloneDDS xmlns="https://cdds.io/config">
+  <Domain Id="any">
+    <General>
+      <Interfaces>
+        <NetworkInterface name="wlan0"/>
+      </Interfaces>
+      <AllowMulticast>false</AllowMulticast>
+    </General>
+    <Discovery>
+      <ParticipantIndex>auto</ParticipantIndex>
+      <Peers>
+        <Peer Address="192.168.10.23"/>
+      </Peers>
+    </Discovery>
+  </Domain>
+</CycloneDDS>
+\end{lstlisting}
+\end{BookPanel}
+
+其中 \code{ParticipantIndex} 设为 \code{auto} 不能随意省略：单播发现需要知道对方确定的端口；如果参与者索引随机，Peer 可能无法命中。环境变量 \code{CYCLONEDDS_URI} 指向该文件后生效。CycloneDDS 对每个域只在首次创建参与者时读取配置，因此必须在进程启动、创建参与者之前设置好；运行中修改配置文件，不会影响已经启动的进程。
+
+\textbf{域号与端口。} 在默认 RTPS 端口规划下，设域号为 \(D\)、参与者索引为 \(p\)（从 0 起），各端口按表~\ref{tab:02-03-ports} 计算。
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \caption{域号、参与者索引与端口示例}
+  \label{tab:02-03-ports}
+  \begin{tabularx}{\linewidth}{L{0.24\linewidth}Y C{0.15\linewidth}C{0.18\linewidth}}
+    \toprule
+    用途 & 端口公式 & \(D=10,p=0\) & \(D=51,p=0\) \\
+    \midrule
+    发现组播 & \(7400+250D\) & 9900 & 20150 \\
+    用户组播 & \(7400+250D+1\) & 9901 & 20151 \\
+    单播发现 & \(7400+250D+10+2p\) & 9910 & 20160 \\
+    单播用户数据 & \(7400+250D+11+2p\) & 9911 & 20161 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+以 \(D=10,p=0\) 为例，发现组播端口为 9900；\(D=51\) 时为 20150。\(D=0\) 时为 7400，\(D=101\) 时为 32650，\(D=232\) 时为 65400。不同域的端口区间互不重叠，因此彼此连发现报文都难以收到。这属于端口层面的隔离，而不只是应用层过滤。
+
+跨机通信需要同时满足：域号相同、RMW 配置一致、网络可达（组播放行或静态 Peer 命中），并且名称、类型、QoS 与安全策略等匹配条件成立。每个参与者会占用两个单播端口；同一主机在同一域内运行大量参与者时，端口可能溢出到相邻域号，因此密集节点应分机或分域部署。
+
+\subsection{\texorpdfstring{ROS\_DOMAIN\_ID 隔离}{ROS_DOMAIN_ID 隔离}}
+\label{sec:02-03-domain-id}
+
+\code{ROS_DOMAIN_ID} 是一个环境变量，DDS 在创建参与者时读取它，默认值为 0。同一台机器上的两个终端、两台机器上的两个进程，只要域号不同，就互相发现不了；要通信，必须使用同一个值。
+
+域号有效范围是 \(0\sim232\)。ROS~2 文档建议在 \(0\sim101\) 内选取未被占用的值：Linux 默认临时端口范围通常为 32768--60999，域号 102--214 对应的部分端口会落入这个区间，容易与其他服务冲突。共享网络上不要随手使用默认的 0。
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \caption{课程域号分配示例}
+  \label{tab:02-03-domain-plan}
+  \begin{tabularx}{\linewidth}{L{0.20\linewidth}L{0.20\linewidth}L{0.24\linewidth}Y}
+    \toprule
+    用途 & 域号示例 & 参与方 & 说明 \\
+    \midrule
+    公共设备 & 1--9 & 公共设备 & 预约使用 \\
+    真机 \#1、\#2 & 10、11 & 车端节点与对应开发机 & 一车一域，同网段不得重复 \\
+    单机回环实验 & 20 & 本机节点 & 配合 \code{LOCALHOST} 发现范围 \\
+    仿真（第 \(n\) 组） & \(50+n\)，如 51 & 开发机、MuJoCo 节点 & 与真机域严格分开 \\
+    备用、自由实验 & 70--101 & 各小组 & 先登记后使用 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+表~\ref{tab:02-03-domain-plan} 中的数值是课程分配示例，不是 ROS~2 的固定值。同一网段内实际使用的域号必须避免冲突；多台车同时运行时，应为每台车分配不同域号。平台提供的绑定机制可以作为防误连的额外防线，但不能替代唯一域号规划。建议实行“先分配、再使用”：组号、设备号和域号在实验前写入登记表，变更时记录时间和责任人。
+
+推荐把配置集中到工作空间的环境脚本，在每个终端中显式 \code{source}，而不是随手修改全局 \code{~/.bashrc}。
+
+\begin{BookPanel}{环境脚本\quad 统一当前工作空间与域号}{env.sh}
+\begin{lstlisting}[style=bookSource,language=bash]
+# ~/joule0_ws/env.sh —— 每个终端 source，不修改全局 ~/.bashrc
+source /opt/ros/lyrical/setup.bash
+source ~/joule0_ws/install/setup.bash
+
+export ROS_DOMAIN_ID=51
+export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+
+# 需要限制发现范围时再取消注释（两端协调设置）：
+# export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+# export ROS_STATIC_PEERS='192.168.10.23'
+\end{lstlisting}
+\end{BookPanel}
+
+如果平台侧环境由 systemd 管理，应把变量写入对应的服务环境文件，并按受控变更流程复核。判断两端是否使用同一套 ROS~2 环境时，可以先执行下面的命令核对发行版、域号和 RMW。
+
+\begin{BookPanel}{环境核对\quad 查看当前终端关键变量}{Bash}
+\begin{lstlisting}[style=bookCommand]
+echo $ROS_DISTRO $ROS_DOMAIN_ID $RMW_IMPLEMENTATION
+\end{lstlisting}
+\end{BookPanel}
+
+验证实验可以先在同一台开发机上完成。打开终端 A、B，都加载同一个环境脚本，然后在终端 A 启动发布者，在终端 B 查看话题并接收一条消息。
+
+\begin{BookPanel}{终端 A/B\quad 同域通信验证}{Bash}
+\begin{lstlisting}[style=bookCommand]
+# 终端 A：发布者
+source ~/joule0_ws/env.sh
+ros2 run demo_nodes_py talker
+
+# 终端 B：订阅者（域号与 A 相同）
+source ~/joule0_ws/env.sh
+ros2 topic list
+ros2 topic echo /chatter --once
+\end{lstlisting}
+\end{BookPanel}
+
+终端 B 应能看到 \code{/chatter} 并收到一条消息。再打开终端 C，改用另一个域号，此时不应看到终端 A 的话题，也收不到消息。
+
+\begin{BookPanel}{终端 C\quad 异域隔离验证}{Bash}
+\begin{lstlisting}[style=bookCommand]
+source ~/joule0_ws/env.sh
+export ROS_DOMAIN_ID=52
+ros2 topic list                  # 不应出现 /chatter
+ros2 topic echo /chatter --once  # 无数据，按 Ctrl+C 退出
+\end{lstlisting}
+\end{BookPanel}
+
+如果需要从系统端口层面确认域 51 的发现端口，可以执行：
+
+\begin{BookPanel}{端口检查\quad 确认发现端口处于监听状态}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ss -lun | grep 20150
+\end{lstlisting}
+\end{BookPanel}
+
+跨机验证依次做三件事：先用 \code{ping} 确认网络可达；再在两端用 \code{ros2 node list} 互相看到节点；最后在一端启动 talker、另一端启动 listener，记录从启动到收到首帧的发现时间。若通信受阻，还要确认两端防火墙放行了该域对应的 UDP 端口段。
+
+这里要区分三个容易混淆的概念：域决定“能不能发现”，不同域之间形成端口层面的隔离；命名空间决定同一域内“谁是谁”，主要是名称隔离，并不隔离网络；QoS 决定发现之后数据“能不能送达”，可靠性、持久性等策略必须相容。
+
+\subsection{常见问题与安全边界}
+\label{sec:02-03-troubleshooting}
+
+\begin{troubleshoottable}{常见现象与处置}{tab:02-03-troubleshoot}
+  看不到对方节点 & 域号、RMW、ROS~2 发行版或 \code{source} 环境不一致 & \texttt{echo \$ROS\_DISTRO \$ROS\_DOMAIN\_ID \$RMW\_IMPLEMENTATION} & 统一配置后重启节点；修改环境变量不会影响已运行进程 \\
+  改了域号但列表仍有旧节点 & CLI 守护进程缓存或异常退出后的发现租约未超时 & \code{ros2 daemon stop} & 停止守护进程后重试，或给 CLI 命令加 \code{--no-daemon} \\
+  节点可见但话题收不到数据 & QoS 或消息类型不匹配，也可能被安全策略拒绝 & \code{ros2 topic info <topic> -v} & 核对 QoS、消息类型和两端接口版本 \\
+  能 ping 通但发现不了 & 多播被 AP、交换机或防火墙拦截；静态 Peer 未配对；误设为 \code{OFF} & \code{ping <ip>}、\code{ros2 node list} & 两端协调发现配置，放行对应 UDP 端口段，或改用静态 Peer \\
+  数据串到另一台车 & 多台设备域号重复，或未启用平台绑定机制 & \code{ros2 node list} & 给每台车分配唯一域号，检查是否出现陌生节点并启用绑定 \\
+  换网卡后找不到设备 & 未绑定实际网卡，或选择了错误的网络接口 & \code{ip -br addr} & 在 CycloneDDS \code{NetworkInterface} 或 Fast DDS 接口配置中写明实际网卡 \\
+\end{troubleshoottable}
+
+\begin{safetybox}[安全边界：域号不是密钥]
+在未启用额外访问控制时，同一域内的参与者可以互相发现，并尝试发布、订阅数据。域号、端口与发现范围设置只能缩小“被谁发现”的范围，主要用于防止误连和教学环境串线，不提供身份认证，也不能阻止恶意接入。
+
+Joule~0 平台在域隔离之外还需要多层防护：HTTP 绑定与配对码用于降低误连、串线风险，但配对码若以明文出现在发现报文中，不能抵御抓包冒充；DDS Security 提供身份认证、加密与访问控制，可按只读、控制等不同身份签发权限并采用强制策略；网络 ACL 或防火墙按源 IP 与端口放行；急停、控制权仲裁、心跳与失联停机由独立安全链路和控制器负责，不能依赖 DDS 配置“碰巧正确”。
+\end{safetybox}
+
+\subsubsection*{本节小结}
+
+DDS 采用无中心发现，域号通过端口段划分出彼此隔离的通信空间。\code{ROS_DOMAIN_ID} 决定进程加入哪个域；同域之后，还需要 RMW、网络可达、名称与类型匹配、QoS 相容以及安全策略允许，通信才能真正建立。域隔离只防误连，不替代身份认证、访问控制和设备安全链路。连通性验证通过后，2.4 节就可以在此基础上导出设备节点、话题与接口清单。

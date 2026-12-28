@@ -1,0 +1,374 @@
+\section{服务（Service）请求-响应模式与设备复位/模式切换}
+\label{sec:04-04}
+\begingroup
+\tcbset{joule code panel/.append style={unbreakable}}
+
+小海龟画完两条平行线，停在上方线段的左端。下一位同学想从这里接着画，又想把前面的线擦掉。第 4.1 节用过的 \code{/reset} 能把画面清干净。按下回车之前，先想一想，起笔的位置还能保留吗？
+
+\subsection{一次服务调用能告诉我们什么}
+
+\paragraph{（1）沿着请求和响应看一次调用}
+第 4.3 节中，我们向 \code{/spawn} 送去坐标、朝向和名称，终端随即显示了新建小海龟的名字。回头看这次交互，终端提出了一个具体要求，仿真器针对这个要求给出了答复。
+
+\begin{definition}{服务}{04-04-service}
+服务是 ROS 2 中按名称调用的请求与响应通信方式。客户端按照服务接口构造请求，服务端处理请求并返回对应的响应。服务接口分别规定请求和响应中有哪些字段。
+\end{definition}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\small,box/.style={draw=structurecolor,fill=structurecolor!5,rounded corners=2pt,minimum width=3.3cm,minimum height=.8cm},flow/.style={->,>=stealth,thick,main}]
+\node[box] at (0,0) {客户端（终端）};
+\node[box] at (9,0) {服务端（仿真器）};
+\foreach \x in {0,9}{\draw[dashed,structurecolor] (\x,-.4)--(\x,-3.45);}
+\draw[flow] (0,-1.15)--node[above]{请求：在 $(2,8)$ 创建 \texttt{turtle2}} (9,-1.15);
+\draw[flow] (9,-2.15)--node[above]{响应：名称为 \texttt{turtle2}} (0,-2.15);
+\draw[flow,dashed] (9,-3.22)--node[above]{话题：持续发布 \texttt{/turtle2/pose}} (0,-3.22);
+\end{tikzpicture}
+\caption{创建小海龟的一次调用与随后订阅位姿的两种交互}
+\label{fig:04-04-call}
+\end{figure}
+
+图~\ref{fig:04-04-call} 中的两条实线配成一对。即使新建的小海龟一直在动，这次调用也只返回一次名称。要知道它随后走到了哪里，可以另开一个订阅者，连续读取虚线所示的位姿消息。
+
+\paragraph{（2）读懂接口中间的分隔线}
+上一节的消息文件只列出一组字段。服务文件以 \code{.srv} 为扩展名，用一行 \code{---} 把请求与响应分开。以小海龟的画笔为例，先猜一猜，设置画笔时需要给出哪些量？设置完成后，调用者能从响应里读回画笔的颜色吗？
+
+\begin{BookPanel}{MSG\quad 画笔设置服务的接口}{SetPen.srv}
+\begin{lstlisting}[style=bookSource,language={}]
+uint8 r
+uint8 g
+uint8 b
+uint8 width
+uint8 off
+---
+\end{lstlisting}
+\end{BookPanel}
+
+分隔线上方的五个无符号八位整数都由客户端填写。前三项是红、绿、蓝三个颜色分量，第四项是线宽，最后一项控制是否停笔。分隔线下方没有字段，因此调用者收到了响应，也读不到当前颜色。
+
+\subsection{把复位和模式切换分开设计}
+
+\paragraph{（1）同一种接口，两个不同的操作}
+仿真器提供了两个看起来很像的服务。它们都使用 \code{std_srvs/srv/Empty}，打开接口只能看到一行分隔线。请求中没有参数，响应中也没有数据。那么，仿真器根据什么决定怎样处理这次调用？
+
+\begin{table}[H]
+\centering
+\caption{从同一幅画面出发，清屏与复位的预期结果}
+\label{tab:04-04-reset}
+\begin{tabularx}{\linewidth}{L{.19\linewidth}L{.24\linewidth}YY}
+\toprule
+服务名 & 操作 & 已有轨迹 & 第一只小海龟的位置\\
+\midrule
+\code{/clear} & 清空画布 & 擦除 & 保持原位\\
+\code{/reset} & 重建初始场景 & 擦除 & 回到窗口中央\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+想象控制面板上有“清屏”和“复位”两个按钮。按下哪一个就决定了要做什么，操作者无须再输入坐标。在仿真器里，两个服务各自关联一个处理函数。客户端向 \code{/reset} 发出空请求，仿真器就执行复位函数，初始位置由仿真器给出。换成 \code{/clear}，执行的就是清屏函数。
+
+空响应也是一次答复。终端显示 \code{Empty_Response()}，表明客户端已经收到了答复。要知道小海龟现在在哪里，还得读一次位姿。表~\ref{tab:04-04-reset} 中，单凭一张空白画布很难判断刚才调用了哪个服务。只要先让小海龟离开中心，再比较操作前后的坐标，就能区分两种结果。
+
+\paragraph{（2）把希望达到的模式写进请求}
+画两条分离的线段时，画笔要在落笔与抬笔之间切换。\code{off} 表示“关闭画笔”，取 1 时抬笔，取 0 时落笔。假设第一次抬笔后，客户端没能及时收到响应。再发一次“切换画笔”，与再发一次“设为抬笔”，结果一样吗？
+
+\begin{example}[同一条指令执行两次]
+画笔起初处于落笔状态。服务端依次执行两次相同的请求。若请求的含义分别是“翻转当前状态”和“设为抬笔”，第二次执行后画笔各处于什么状态？
+\end{example}
+\begin{solution}
+翻转两次，画笔先抬起又落下。两次都指定 \code{off=1}，画笔第一次抬起，第二次仍保持抬起。对画笔开关而言，后者重复执行和执行一次的结果相同，这种性质称为幂等性。
+\end{solution}
+
+复位还要考虑调用时机。若一位同学复位后已经开始新一轮绘图，另一位同学补发一次复位，新画的线也会被擦去。因此，等待响应超时后，先核对当前状态和操作意图，再决定是否重发。
+
+\paragraph{（3）把移动和留痕分开观察}
+约定每一段移动前先设置画笔，再调用 \code{/turtle1/teleport_absolute}，给出目标坐标和朝向。这个服务把小海龟直接移到指定位置。落笔时，仿真器会把起点和终点连起来。画面上的直线只能说明两点间留下了笔迹，不能据此推算移动速度。
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\small,move/.style={->,>=stealth,thick,dashed,structurecolor},ink/.style={->,>=stealth,very thick,main}]
+\draw[move] (3,1.7) node[right]{起点}--node[above left]{第 1 段 抬笔} (0,0);
+\draw[ink] (0,0) node[left]{$(2,2)$}--node[below]{第 2 段 落笔} (5,0) node[right]{$(8,2)$};
+\draw[move] (5,0)--node[right]{第 3 段 抬笔} (5,3) node[right]{$(8,8)$};
+\draw[ink] (5,3)--node[above]{第 4 段 落笔} (0,3) node[left]{$(2,8)$};
+\end{tikzpicture}
+\caption{四次定位的顺序示意，虚线段抬笔，实线段落笔}
+\label{fig:04-04-path}
+\end{figure}
+
+沿图~\ref{fig:04-04-path} 走一遍，试着只用四个数字写出画笔的设置顺序。第三段若漏掉抬笔操作，画面上会多出哪一条线？
+
+\subsection{读懂客户端如何等待结果}
+
+打开工作空间 \code{ros2_ws} 下的 \code{src/service_lab/experiment.py}。沿着一次定位的执行顺序，程序先等服务可用，再等服务响应，最后等位姿符合要求。先看每一次调用都要经过的函数。
+
+\begin{BookPanel}{Python\quad 从主程序发起一次有时间限制的调用}{experiment.py}
+\begin{lstlisting}[style=bookSource]
+def call(node, client, request):
+    if not client.wait_for_service(timeout_sec=3.0):
+        raise RuntimeError(f"unavailable: {client.srv_name}")
+    future = client.call_async(request)
+    rclpy.spin_until_future_complete(node, future, timeout_sec=3.0)
+    if not future.done():
+        raise RuntimeError(f"response timeout: {client.srv_name}")
+    return future.result()
+\end{lstlisting}
+\end{BookPanel}
+
+\code{wait_for_service} 检查当前能否找到服务端。通过检查后，\code{call_async} 送出请求，返回一个保存未来结果的对象。此时请求刚刚发出。程序让执行器处理到来的事件，等到结果就绪或达到时限，再检查 \code{future.done()}。这里的两段 3 秒分别计时。
+
+若第一处等待超时，本次请求还没有发出。若第二处等待超时，请求已经发出，服务端可能已经执行了操作。程序把两种情况分别报告给操作者。这里的等待放在主程序中，直接搬进订阅回调可能使执行器无法处理响应。
+
+\begin{BookPanel}{Python\quad 分别创建画笔和定位服务的客户端}{experiment.py}
+\begin{lstlisting}[style=bookSource]
+pen = node.create_client(SetPen, '/turtle1/set_pen')
+move = node.create_client(TeleportAbsolute, '/turtle1/teleport_absolute')
+\end{lstlisting}
+\end{BookPanel}
+
+每个客户端都需要指定接口类型和服务名。程序还订阅了 \code{/turtle1/pose}，回调函数把收到的位姿保存在 \code{latest} 中。下面是循环中发出请求的部分。
+
+\begin{BookPanel}{Python\quad 每个三元组依次给出横坐标、纵坐标和画笔开关}{experiment.py}
+\begin{lstlisting}[style=bookSource]
+for x, y, off in [(2., 2., 1), (8., 2., 0), (8., 8., 1), (2., 8., 0)]:
+    call(node, pen, SetPen.Request(r=255, g=255, b=255, width=3, off=off))
+    call(node, move, TeleportAbsolute.Request(x=x, y=y, theta=0.0))
+\end{lstlisting}
+\end{BookPanel}
+
+以第三次循环为例。程序先令 \code{off=1}，再把目标设为 $(8,8)$。定位服务的响应中没有坐标。程序清空上次保存的位姿，继续处理订阅回调，直到横、纵坐标与目标的偏差都小于 $0.01$，才执行下一轮。若 3 秒内始终没有读到符合条件的位姿，程序报告 \code{pose timeout} 并退出。
+
+四个目标点各不相同，正好能用坐标区分相邻两步。若连续两次都要求到达同一点，读到相同坐标只说明位置符合要求。结合上一节想一想，还需要什么信息才能辨认这两次操作？
+
+\subsection{双终端实验：画出两条分离的平行线}
+
+\paragraph{（1）准备仿真环境}
+使用 Ubuntu 24.04 和 ROS 2 Jazzy。把配套的 \code{service_lab} 包放在 \code{ros2_ws/src} 下。关闭上一节的仿真器，打开两个 Bash 终端，分别进入 \code{ros2_ws} 根目录。以下环境设置在两个终端各执行一次。
+
+\begin{BookPanel}{终端 A、B\quad 加载环境并核对通信域}{Bash}
+\begin{lstlisting}[style=bookCommand]
+source /opt/ros/jazzy/setup.bash
+export ROS_DOMAIN_ID=51
+export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+unset ROS_STATIC_PEERS
+echo "$ROS_DISTRO $ROS_DOMAIN_ID"
+\end{lstlisting}
+\end{BookPanel}
+
+两个终端都显示 \code{jazzy 51} 后，在 A 启动仿真器。保留窗口，余下命令都在 B 中执行。
+
+\begin{BookPanel}{终端 A\quad 启动小海龟}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 run turtlesim turtlesim_node
+\end{lstlisting}
+\end{BookPanel}
+
+\begin{BookPanel}{终端 B\quad 查找服务名和接口类型}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 service list -t
+\end{lstlisting}
+\end{BookPanel}
+
+\begin{BookPanel}{输出\quad 从列表中找出本节使用的四项}{终端}
+\begin{lstlisting}[style=bookOutput]
+/clear [std_srvs/srv/Empty]
+/reset [std_srvs/srv/Empty]
+/turtle1/set_pen [turtlesim/srv/SetPen]
+/turtle1/teleport_absolute [turtlesim/srv/TeleportAbsolute]
+\end{lstlisting}
+\end{BookPanel}
+
+\begin{BookPanel}{终端 B\quad 对照两个接口的分隔线}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 interface show std_srvs/srv/Empty
+ros2 interface show turtlesim/srv/SetPen
+\end{lstlisting}
+\end{BookPanel}
+
+两个接口的响应都为空。调用时，在 \code{ros2 service call} 后依次写服务名、接口类型和请求内容。空请求写作 \code{'{}'}。
+
+\paragraph{（2）构建客户端并运行}
+先只构建本节使用的功能包。构建成功后，在当前终端加载工作空间，检查能否找到可执行程序。
+
+\begin{BookPanel}{终端 B\quad 从工作空间根目录构建并加载}{Bash}
+\begin{lstlisting}[style=bookCommand]
+colcon build --packages-select service_lab \
+  --cmake-args -DPython3_EXECUTABLE=/usr/bin/python3
+source install/local_setup.bash
+ros2 pkg executables service_lab
+\end{lstlisting}
+\end{BookPanel}
+
+若加载时出现 \code{No such file or directory}，先用 \code{pwd} 确认当前目录是 \code{ros2_ws}，再用 \code{ls install/local_setup.bash} 检查路径。注意 \code{local} 和 \code{setup} 之间是下划线。
+
+看到 \code{service_lab experiment} 后，先复位，确保每次绘图都从中心开始。注意 \code{Empty} 和后面的引号之间要留一个空格。
+
+\begin{BookPanel}{终端 B\quad 恢复起点，再执行四次定位}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 service call /reset std_srvs/srv/Empty '{}'
+ros2 run service_lab experiment
+\end{lstlisting}
+\end{BookPanel}
+
+\begin{BookPanel}{输出\quad 客户端每核对一个目标点就打印一行}{终端}
+\begin{lstlisting}[style=bookOutput]
+off=1  pose=(2.000, 2.000)
+off=0  pose=(8.000, 2.000)
+off=1  pose=(8.000, 8.000)
+off=0  pose=(2.000, 8.000)
+\end{lstlisting}
+\end{BookPanel}
+
+程序很快就会结束。把第二行和第四行分别对应到下方和上方的白线。这里的 \code{off} 来自程序发出的请求，\code{pose} 是订阅得到的坐标。第三行表明小海龟已经从下方移到了上方，窗口右侧却没有竖线，两种观察合在一起，才验证了这段移动没有留下笔迹。
+
+\paragraph{（3）清屏后再复位，每次都读回位置}
+先记下最后一行的坐标。下面两组命令分开执行。每组执行后都看一眼仿真窗口，再记录终端中的 \code{x} 和 \code{y}。
+
+\begin{BookPanel}{终端 B\quad 第一组，清除轨迹并读取一次位姿}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 service call /clear std_srvs/srv/Empty '{}'
+ros2 topic echo /turtle1/pose --once
+\end{lstlisting}
+\end{BookPanel}
+
+\begin{BookPanel}{终端 B\quad 第二组，复位并再次读取位姿}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 service call /reset std_srvs/srv/Empty '{}'
+ros2 topic echo /turtle1/pose --once
+\end{lstlisting}
+\end{BookPanel}
+
+两次调用都能看到 \code{std_srvs.srv.Empty_Response()}。把两次位姿读数分别记在纸上，对照图~\ref{fig:04-04-results} 中的后两幅画面，再与表~\ref{tab:04-04-results} 对照。
+
+\begin{figure}[H]
+\centering
+\foreach \file/\stage in {draw/绘制完成,clear/清屏后,reset/复位后}{
+\begin{minipage}{.316\linewidth}\centering
+\includegraphics[width=.98\linewidth]{chapters/chapter04/images/ch04_s04_\file.png}\\[3pt]
+\small \stage
+\end{minipage}}
+\caption{同一次仿真实验中，画笔轨迹与小海龟位置的变化}
+\label{fig:04-04-results}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\caption{三次位姿实测值，坐标保留三位小数}
+\label{tab:04-04-results}
+\begin{tabularx}{\linewidth}{L{.22\linewidth}YYL{.3\linewidth}}
+\toprule
+观察时刻 & $x$ & $y$ & 画布上的轨迹\\
+\midrule
+绘制完成 & 2.000 & 8.000 & 两条水平线\\
+清屏后 & 2.000 & 8.000 & 无\\
+复位后 & 5.544 & 5.544 & 无\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+现在可以回答开头的问题了。下一位同学要从上方线段的左端接着画，应调用 \code{/clear}。若希望下一组从初始位置重新做实验，才调用 \code{/reset}。小海龟的外观可能随复位改变，判断时以坐标为准。
+
+\subsection{反例：坐标全对，画面却多了一条线}
+
+\paragraph{（1）只改第三次移动的画笔状态}
+保持 A 中的仿真器运行。在 B 中打开源码，找到以 \code{for x, y, off} 开头的循环。第三个三元组控制的是从右下角到右上角的移动。保持坐标不变，把这一组的最后一个数字由 1 改为 0。
+
+\begin{BookPanel}{终端 B\quad 从工作空间根目录打开源码}{Bash}
+\begin{lstlisting}[style=bookCommand]
+code src/service_lab/experiment.py
+\end{lstlisting}
+\end{BookPanel}
+
+\begin{BookPanel}{Python\quad 修改后的循环首行，第三组与第四组均落笔}{experiment.py}
+\begin{lstlisting}[style=bookSource]
+for x, y, off in [(2., 2., 1), (8., 2., 0), (8., 8., 0), (2., 8., 0)]:
+\end{lstlisting}
+\end{BookPanel}
+
+按 \code{Ctrl+S} 保存，回到 B。这个包在构建时把脚本复制到安装目录，\code{ros2 run} 运行的是安装目录中的程序。仅保存源码，运行的仍可能是旧版本。
+
+\begin{BookPanel}{终端 B\quad 保存修改后重新构建、加载并从初始位置绘图}{Bash}
+\begin{lstlisting}[style=bookCommand]
+colcon build --packages-select service_lab \
+  --cmake-args -DPython3_EXECUTABLE=/usr/bin/python3
+source install/local_setup.bash
+ros2 service call /reset std_srvs/srv/Empty '{}'
+ros2 run service_lab experiment
+\end{lstlisting}
+\end{BookPanel}
+
+先遮住画面，只看下面四行。能从哪一行预判出多余的笔迹？
+\begin{BookPanel}{输出\quad 仅改变第三段的画笔设置}{终端}
+\begin{lstlisting}[style=bookOutput]
+off=1  pose=(2.000, 2.000)
+off=0  pose=(8.000, 2.000)
+off=0  pose=(8.000, 8.000)
+off=0  pose=(2.000, 8.000)
+\end{lstlisting}
+\end{BookPanel}
+
+\begin{figure}[H]
+\centering
+\begin{minipage}{.36\linewidth}\centering
+\includegraphics[width=\linewidth]{chapters/chapter04/images/ch04_s04_negative.png}
+\end{minipage}\hspace{.04\linewidth}
+\begin{minipage}{.48\linewidth}
+第二段结束时，画笔停在 $(8,2)$。第三段仍为落笔状态，定位到 $(8,8)$ 时，两个端点被连了起来。多出的竖线长为 $8-2=6$ 个坐标单位，恰好位于画面右侧。\\[6pt]
+只核对最后的位置，甚至逐个检查四个目标点，都发现不了这条竖线。还要核对移动时的画笔模式和留下的轨迹。
+\end{minipage}
+\caption{第三段漏掉抬笔操作后的仿真画面}
+\label{fig:04-04-negative}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\caption{两次绘图中各段的画笔设置与实际笔迹}
+\label{tab:04-04-pens}
+\begin{tabularx}{\linewidth}{L{.31\linewidth}YYL{.27\linewidth}}
+\toprule
+移动过程 & 正常设置 & 反例设置 & 反例中的笔迹\\
+\midrule
+中心 $\to (2,2)$ & 抬笔 & 抬笔 & 无\\
+$(2,2)\to(8,2)$ & 落笔 & 落笔 & 下方横线\\
+$(8,2)\to(8,8)$ & 抬笔 & \textbf{落笔} & \textbf{右侧多出竖线}\\
+$(8,8)\to(2,8)$ & 落笔 & 落笔 & 上方横线\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{（2）恢复后再做一次对照}
+把第三组改回 \code{(8., 8., 1)}，保存后重新执行上面的整组命令。先看第三行是否恢复为 \code{off=1}，再检查右侧竖线是否消失。复位这一步不能省，抬笔只能阻止画出新的线，无法擦去上一次留下的竖线。
+
+\subsection{服务端离线时，程序停在哪一步}
+
+确认画面恢复为两条平行线后，在 A 按 \code{Ctrl+C} 关闭仿真器。等待几秒，在 B 直接运行客户端。这一次跳过复位命令，因为提供复位服务的仿真器也已退出。
+
+\begin{BookPanel}{终端 B\quad 保持工作空间已加载，单独运行客户端}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 run service_lab experiment
+\end{lstlisting}
+\end{BookPanel}
+
+\begin{BookPanel}{输出\quad 服务端离线时的实测结果}{终端}
+\begin{lstlisting}[style=bookOutput]
+unavailable: /turtle1/set_pen
+[ros2run]: Process exited with failure 1
+\end{lstlisting}
+\end{BookPanel}
+
+为什么先报画笔服务不可用，连第一行坐标都没有打印？回看循环体，第一次移动前，客户端先找画笔服务。等待约 3 秒后，\code{wait_for_service} 返回假，程序随即退出。画笔请求还未发出，后面的定位语句也就没有执行。末行的退出码 1 表示程序异常结束，具体原因要看上一行。
+
+\begin{troubleshoottable}{按程序停止的位置排查三种超时}{tab:04-04-timeouts}
+\code{unavailable} & 未发现服务端，本次请求尚未发出 & \code{ros2 service list -t} & 启动仿真器，核对服务名和两端通信域\\
+\code{response timeout} & 请求已发出，未按时收到答复 & \code{ros2 node info /turtlesim} & 查 A 的日志和实际状态，确认后再决定是否重试\\
+\code{pose timeout} & 定位已应答，未及时读到目标位置 & \code{ros2 topic echo /turtle1/pose --once} & 先查有无消息，再比较坐标和目标值\\
+\end{troubleshoottable}
+\FloatBarrier
+
+这次关闭仿真器只触发了第一种情况。若定位请求发出后，响应未能及时返回，小海龟可能已经到达目标。若已经收到响应，位姿话题却一直没有消息，客户端也无法确认位置。排查时先找出最后一个已完成的步骤，就能缩小检查范围。
+
+\paragraph{思考}
+要自动检查两条平行线，可以在 $(5,2)$、$(5,8)$ 和 $(8,5)$ 三处检查画布颜色。哪两处应当有白色笔迹？哪一处最能发现漏抬笔的问题？
+
+如果要求小海龟沿长路线行进，途中报告进度，还允许操作者随时取消，一次请求和一次响应够用吗？
+\endgroup

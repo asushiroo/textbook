@@ -8,6 +8,10 @@
 |---|---|---|---|---|
 | 04-01-a | book1-ros2-dev/chapters/chapter04/images/ch04_s01_circle.png | 作者提供的 Jazzy 仿真截图（画圆，仅保留绘图区） | 4.1 | 2026-12-25 |
 | 04-01-b | book1-ros2-dev/chapters/chapter04/images/ch04_s01_goal.png | 作者提供的 Jazzy 仿真截图（定点，仅保留绘图区） | 4.1 | 2026-12-25 |
+| 04-04-a | book1-ros2-dev/chapters/chapter04/images/ch04_s04_draw.png | 作者提供的 Jazzy 仿真截图，仅保留绘图区（绘制完成） | 4.4 | 2026-12-25 |
+| 04-04-b | book1-ros2-dev/chapters/chapter04/images/ch04_s04_clear.png | 作者提供的 Jazzy 仿真截图，仅保留绘图区（清屏） | 4.4 | 2026-12-25 |
+| 04-04-c | book1-ros2-dev/chapters/chapter04/images/ch04_s04_reset.png | 作者提供的 Jazzy 仿真截图，仅保留绘图区（复位） | 4.4 | 2026-12-25 |
+| 04-04-d | book1-ros2-dev/chapters/chapter04/images/ch04_s04_negative.png | 作者提供的 Jazzy 仿真截图，仅保留绘图区（漏抬笔） | 4.4 | 2026-12-25 |
 
 ## 2. 待补拍 / 审阅占位图清单（`\missingfigure`）
 

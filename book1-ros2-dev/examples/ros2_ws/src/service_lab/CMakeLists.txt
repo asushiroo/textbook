@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.16)
+project(service_lab)
+find_package(ament_cmake REQUIRED)
+install(PROGRAMS experiment.py DESTINATION lib/${PROJECT_NAME} RENAME experiment)
+ament_package()
