@@ -219,15 +219,47 @@ def run_xelatex(
     return pdf_path
 
 
+FLOAT_ENV_PATTERN = re.compile(
+    r"\\begin\{(table\*?|figure\*?|troubleshoottable|safetychecktable|longtable)\}"
+)
+
+
+def count_preceding_floats(chapter_dir: Path, sec: str) -> tuple[int, int]:
+    """统计同一章中位于当前节之前的表格与图数量，供单节审阅稿延续编号。"""
+    tables = 0
+    figures = 0
+    target = int(sec)
+    for sec_dir in sorted(chapter_dir.glob("section[0-9][0-9]")):
+        if not sec_dir.is_dir() or int(sec_dir.name[-2:]) >= target:
+            continue
+        sec_file = sec_dir / "section.tex"
+        if not sec_file.is_file():
+            continue
+        text = sec_file.read_text(encoding="utf-8", errors="replace")
+        # 去掉注释和代码块，避免把代码示例里的 LaTeX 写法误计入图表编号
+        text = re.sub(r"(?m)(?<!\\)%.*$", "", text)
+        text = re.sub(r"\\begin\{lstlisting\}.*?\\end\{lstlisting\}", "", text, flags=re.S)
+        for env in FLOAT_ENV_PATTERN.findall(text):
+            if env.startswith("figure"):
+                figures += 1
+            else:
+                tables += 1
+    return tables, figures
+
+
 def build_section(xelatex: str, book_dir: Path, label: str, ch: str, sec: str, passes: int) -> Path:
-    sec_file = book_dir / "chapters" / f"chapter{ch}" / f"section{sec}" / "section.tex"
+    ch_dir = book_dir / "chapters" / f"chapter{ch}"
+    sec_file = ch_dir / f"section{sec}" / "section.tex"
     if not sec_file.is_file():
         raise FileNotFoundError(f"找不到小节文件: {sec_file}")
+    table_count, figure_count = count_preceding_floats(ch_dir, sec)
     tex_expr = (
         f"\\def\\ReviewMode{{section}}"
         f"\\def\\ReviewBookLabel{{{label}}}"
         f"\\def\\ReviewChapter{{{ch}}}"
         f"\\def\\ReviewSection{{{sec}}}"
+        f"\\def\\ReviewTableOffset{{{table_count}}}"
+        f"\\def\\ReviewFigureOffset{{{figure_count}}}"
         f"\\input{{../common/latex/review-wrapper.tex}}"
     )
     return run_xelatex(xelatex, book_dir, f"ch{ch}-s{sec}", tex_expr, passes=passes, strict_refs=False)
