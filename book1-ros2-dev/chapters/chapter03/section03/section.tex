@@ -1,0 +1,164 @@
+% 3.3 rclcpp 节点实现对比与性能适用场景
+
+\section{rclcpp 节点实现对比与性能适用场景}
+\label{sec:03-03}
+
+\subsubsection*{本节目标}
+
+\begin{enumerate}
+  \item 能说明 rclpy 与 rclcpp 在 ROS~2 通信体系中的关系，理解跨语言节点互操作所需的条件。
+  \item 能读懂一个最小的 rclcpp 状态订阅节点，理解节点、订阅、回调、执行器和资源生命周期之间的关系。
+  \item 能结合 Joule~0 状态监测任务，设计控制变量的性能对比实验，并依据测量结果判断是否有必要采用 C++。
+\end{enumerate}
+
+\subsection{rclpy 与 rclcpp 的关系}
+
+rclpy 和 rclcpp 是 ROS~2 官方客户端库，分别为 Python 和 C++ 程序提供节点、话题、服务、动作、参数等编程接口。它们并不是两套彼此隔离的通信系统：节点最终通过 ROS~2 中间件层（RMW）与底层 DDS 实现发现和数据交换，并遵循相同的 ROS~2 接口定义。
+
+因此，一个 rclpy 节点发布的话题，可以由 rclcpp 节点订阅；反过来也成立。服务端与客户端、动作服务端与动作客户端也可以分别使用不同语言实现。跨语言互操作依赖共同的接口约定，而不是要求两个节点使用相同编程语言或运行在同一个进程中。
+
+通常需要检查以下条件：
+
+参与通信的节点应处在可以互相发现的 \code{ROS_DOMAIN_ID} 通信域中；两端使用的 RMW 实现及其配置应支持互通，网络发现和传输条件正常；话题、服务或动作的名称和类型必须匹配，自定义接口包应在两端环境中正确构建并可用。
+
+发布端与订阅端的可靠性、持久性、历史深度等 QoS 策略需要满足兼容规则；主机网络、防火墙和 DDS 配置也不能阻断发现或数据传输。
+
+节点名称不要求相同。节点名称用于标识计算图中的节点；真正决定某条话题能否连接的是话题名称、接口类型和 QoS 等通信条件。若设备通过桥接节点接入 ROS~2，桥接节点仍然是系统的一部分；更换客户端语言不会自动替代桥接层，也不会自动消除协议转换、数据复制或网络延迟。
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \caption{rclpy 与 rclcpp 的工程特点比较}
+  \label{tab:03-03-language-compare}
+  \begin{tabularx}{\linewidth}{L{0.16\linewidth}Y Y}
+    \toprule
+    比较维度 & rclpy（Python） & rclcpp（C++） \\
+    \midrule
+    运行与构建 & 解释执行；常用 \code{ament_python}、\code{setuptools}。修改和试验较快。 & 通常编译、链接为可执行程序；常用 \code{ament_cmake}、CMake。 \\
+    开发维护 & 适合快速原型、实验数据处理和算法迭代；依赖 Python 运行环境。 & 类型检查较多发生在编译阶段；需额外处理编译、链接、内存和对象生命周期。 \\
+    并发机制 & 可使用执行器与回调组；纯 Python 字节码受 GIL 影响。部分 I/O 和原生扩展会释放 GIL。 & 可使用原生线程，也可配置执行器与回调组；共享数据仍需互斥量、原子操作等同步。 \\
+    性能关注 & 解释器调度、对象转换、数据复制和纯 Python 计算可能增加开销。 & 可减少部分语言运行时开销；序列化、DDS、网络、调度和算法本身仍会影响性能。 \\
+    常见用途 & 状态监测、实验脚本、数据分析、可视化、机器学习工具链。 & 设备驱动、资源受限组件、计算密集热点、需接入原生 C/C++ 库的模块。 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+全局解释器锁（Global Interpreter Lock，GIL）是 CPython 的线程执行机制之一：同一进程中的多个 Python 线程通常不能同时执行 Python 字节码。它会限制纯 Python 计算任务通过多线程获得的并行收益，但不能据此断言 rclpy 无法并发；I/O 等待、释放 GIL 的原生库以及多进程等方式仍可用于并发任务。C++ 没有同样的 GIL，但线程安全需要开发者负责。
+
+\subsection{一个最小的 rclcpp 状态订阅节点}
+
+下面使用标准消息 \code{sensor_msgs/msg/JointState} 和本机测试话题 \code{/bench/state}，展示一个只读状态订阅节点。\code{/bench/state} 是教学实验名称，不是 Joule~0 已确认的话题。实际接入设备时，必须先依据第~2.4~节接口契约核验真实话题名称、消息类型、QoS 和字段单位；本示例不得直接用于发布真机控制指令。
+
+\begin{BookPanel}{C++\quad 最小的状态订阅节点}{monitor.cpp}
+\begin{lstlisting}[style=bookSource,language=C++]
+#include <memory>
+#include "rclcpp/rclcpp.hpp"
+#include "sensor_msgs/msg/joint_state.hpp"
+
+class JointStateMonitor : public rclcpp::Node
+{
+public:
+  JointStateMonitor()
+  : Node("joint_state_monitor")
+  {
+    // KeepLast(10) 仅为本机教学示例，实际 QoS 以接口契约为准。
+    auto qos = rclcpp::QoS(rclcpp::KeepLast(10));
+    subscription_ =
+      create_subscription<sensor_msgs::msg::JointState>(
+        "/bench/state", qos,
+        [this](sensor_msgs::msg::JointState::ConstSharedPtr msg) {
+          RCLCPP_INFO_THROTTLE(
+            get_logger(), *get_clock(), 1000,
+            "received %zu joint names", msg->name.size());
+        });
+  }
+
+private:
+  rclcpp::Subscription<
+    sensor_msgs::msg::JointState>::SharedPtr subscription_;
+};
+
+int main(int argc, char ** argv)
+{
+  rclcpp::init(argc, argv);
+  rclcpp::spin(std::make_shared<JointStateMonitor>());
+  rclcpp::shutdown();
+  return 0;
+}
+\end{lstlisting}
+\end{BookPanel}
+
+代码中的 \code{JointStateMonitor} 继承 \code{rclcpp::Node}；构造函数创建订阅端点；\code{subscription_} 成员保存订阅对象的共享指针，避免订阅对象在构造函数结束后因生命周期结束而被释放。回调接收消息并通过节流日志输出关节名称数量。\code{rclcpp::spin} 在此处使用默认单线程执行器；执行器负责等待事件并调度节点回调。节点退出时调用 \code{rclcpp::shutdown}。
+
+该示例不包含控制发布、关节限幅、急停或 Lifecycle 状态管理。单线程执行器中，一个回调执行期间，同一执行器上的其他回调需要等待；若回调执行耗时计算，消息处理可能延迟或积压。改用 C++ 并不会自动消除阻塞，后续应结合 3.4 节回调设计、3.5 节执行器与回调组，以及必要的任务拆分来处理。
+
+C++ 功能包通常使用 \code{ament_cmake}。\code{package.xml} 需要声明 \code{ament_cmake}、\code{rclcpp} 和 \code{sensor_msgs} 等依赖；\code{CMakeLists.txt} 需要 \code{find_package}、\code{add_executable}、\code{ament_target_dependencies}，并安装可执行文件。仍使用 \code{colcon} 在工作空间中构建。具体工程文件应与课程使用的 ROS~2 发行版和工作空间配置一致。
+
+\subsection{性能差异与适用场景}
+
+性能比较不能只用“快”或“慢”概括。对 Joule~0 状态监测和控制软件，至少应关注以下指标：
+
+端到端延迟是消息从发布端产生到订阅端收到并可处理的时间；吞吐量是单位时间内成功接收或完成处理的消息数量；抖动是延迟随时间的波动，可观察中位数、95\% 分位值和最大值；资源占用包括 CPU 使用率、内存占用，以及高负载下是否出现持续增长；功能正确性则关注消息是否丢失、字段是否正确、时间戳和单位解释是否一致。
+
+实际结果不仅由语言决定，还受消息大小、发布频率、回调算法、数据复制、RMW/DDS、网络、操作系统调度、执行器和其他进程负载影响。同机运行不等于零拷贝；跨进程通信仍可能涉及序列化和复制。进程内通信与零拷贝优化属于第~8.2~节，本节不展开实现。
+
+\begin{table}[htbp]
+  \centering
+  \small
+  \caption{典型任务的实现选择建议}
+  \label{tab:03-03-task-selection}
+  \begin{tabularx}{\linewidth}{L{0.30\linewidth}L{0.23\linewidth}Y}
+    \toprule
+    任务场景 & 建议起点 & 判断依据 \\
+    \midrule
+    低频状态监测、教学实验、参数查看 & 优先 rclpy & 实现和调试快，适合教学实验和快速原型；先保证接口、字段和安全逻辑正确。 \\
+    高频状态处理、连续数组计算、图像预处理 & 先测量，再评估 rclcpp 或原生扩展 & 确认回调计算、复制或解释器开销确实成为瓶颈后再迁移热点模块。 \\
+    设备驱动、长期运行的基础服务 & 可评估 rclcpp & 适合接入原生设备库和精细资源管理；仍需完善异常处理、线程安全和监控。 \\
+    数据分析、可视化、机器学习推理 & 通常采用 rclpy & 便于复用 Python 生态；必要时将热点算法交给原生扩展或独立进程。 \\
+    多语言混合项目 & 按职责拆分节点 & 用统一的 ROS~2 接口契约连接模块，避免两种语言重复实现同一控制逻辑。 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+对于 Joule~0 状态监测和基础控制任务，建议先用 rclpy 完成，再根据实测结果决定是否将某个独立模块改为 rclcpp。混合架构可以让底层高频或依赖原生库的模块采用 C++，让数据记录、可视化和算法实验继续使用 Python；模块间通过已核验的 Topic、Service 或 Action 契约协作。
+
+实时性不是单纯追求平均运行速度，而是要求系统在规定时限内完成任务，并保持可预测的时序行为。采用 C++ 可能减少部分语言层开销，但不能单独保证实时性；操作系统调度、内存分配、DDS 传输、执行器设计和系统负载都会影响延迟与抖动。安全急停、控制权仲裁、心跳与失联停机必须遵循设备原生安全约束，不能以更换编程语言代替安全设计和现场验证。
+
+\subsection{性能对比实验}
+
+实验目标是比较同一状态消息负载下，rclpy 与 rclcpp 订阅实现的表现。实验在本机测试环境或隔离仿真环境中进行，不直接向真机发送运动指令。可复用同一个状态发布者，分别运行 Python 和 C++ 订阅者；两轮实验应分开执行，避免两个订阅者同时争用 CPU、网络和终端输出。图~\ref{fig:03-03-perf-experiment} 给出了这一实验的组织方式。
+
+\subsubsection*{实验步骤}
+
+\begin{enumerate}
+  \item 准备统一发布端：固定消息类型、消息内容/大小、发布频率和 QoS；记录发布端配置。
+  \item 准备两种订阅端：除实现语言外，尽量保持订阅话题、消息字段处理逻辑、QoS 和日志频率一致。
+  \item 分别运行两轮：先运行 rclpy 订阅者，再运行 rclcpp 订阅者；每轮开始前预热，测量窗口和系统负载保持一致。
+  \item 采集数据：记录接收频率、回调耗时、端到端延迟、CPU 和内存；同时检查是否有消息丢失或处理积压。
+  \item 重复实验并分析：至少重复多组，比较中位数和 95\% 分位值，不只比较平均值；解释异常峰值和系统负载变化。
+\end{enumerate}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.82\linewidth]{chapters/chapter03/images/ch03_s03_perf_experiment.png}
+  \caption{订阅性能对比实验的组织方式}
+  \label{fig:03-03-perf-experiment}
+\end{figure}
+
+端到端延迟的测量需要特别注意时钟基准。如果测试消息包含发送时间戳，发布端和接收端必须使用同一时钟基准，或保证时钟同步；不能直接用未同步的墙上时钟与接收端单调时钟相减。回调耗时宜使用接收端的单调时钟测量。若现有接口没有合适时间戳，可在专用测试消息中加入时间信息，或在发布端和接收端分别记录事件时间。
+
+\code{ros2 topic hz} 可用于初步检查话题频率，但它会额外创建订阅者，可能改变系统负载；正式测量时应说明是否使用该工具。测量期间应降低日志输出，避免终端 I/O 成为瓶颈。实验报告至少记录硬件、操作系统、ROS~2 发行版、RMW、\code{ROS_DOMAIN_ID}、QoS、消息大小、发布频率、执行器类型、测量时长及后台负载。
+
+若消息频率较低、回调逻辑简单，两种实现的差异可能很小；若回调中存在大量纯 Python 运算、频繁内存分配或大数组处理，rclpy 的开销可能更明显。优化时建议先检查是否存在不必要的数据流和复制，再检查回调与执行器设计，最后根据测量结果决定是否使用 C++ 或原生扩展。
+
+\subsection{习题}
+
+\begin{enumerate}
+  \item rclpy 节点与 rclcpp 节点要通过同一话题通信，需要检查哪些条件？请从通信域、RMW、话题名称、消息类型和 QoS 等方面说明。两个节点的名称是否必须相同？
+  \item 设计一次 rclpy 与 rclcpp 订阅性能对比实验。列出至少五项必须保持一致的条件、至少四项记录指标，以及两种可能导致比较不公平的因素。
+  \item 上述示例中的回调若增加 200\,ms 的耗时计算，在默认单线程 \code{spin} 下会对后续消息处理造成什么影响？可结合 3.4、3.5 节提出改进思路。
+\end{enumerate}
+
+\subsubsection*{本节小结}
+
+rclpy 与 rclcpp 是 ROS~2 在 Python 和 C++ 中的客户端库，能够通过共同的接口约定参与同一计算图。rclcpp 适合需要接入原生库、精细管理资源或经测量确认存在计算瓶颈的模块；rclpy 适合快速开发、状态监测、数据分析和算法迭代。语言选择应结合接口契约、开发维护成本和可复现实验结果，不应把“使用 C++”等同于“性能必然更好”或“系统具备实时性”。
