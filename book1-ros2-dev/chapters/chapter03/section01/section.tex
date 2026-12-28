@@ -6,7 +6,7 @@
 
 \subsection{从一个运行中的节点开始}
 
-本节沿用桑欣《ROS 2 机器人开发：从入门到实践》第 3 章的海龟模拟器示例。准备三个终端，在每个终端加载同一套 ROS 2 环境，确认域号相同。下面以已安装 \code{turtlesim} 的 ROS 2 Jazzy 桌面环境为例。实验开始前先关闭其他海龟模拟器和键盘控制程序。
+本实验使用 Ubuntu 24.04 LTS 和 ROS 2 Jazzy。先关闭其他海龟模拟器和键盘控制程序，再打开三个终端，分别执行 \code{source /opt/ros/jazzy/setup.bash}，并确认通信域号相同。
 
 \begin{BookPanel}{终端 A\quad 启动海龟模拟器}{Bash}
 \begin{lstlisting}[style=bookCommand]
@@ -32,7 +32,7 @@ ros2 node info /turtlesim
     /turtle1/pose: turtlesim/msg/Pose
 \end{lstlisting}
 \end{BookPanel}
-在 ROS 2 Lyrical 虚拟机上运行同一命令，位姿类型显示为 \code{turtlesim_msgs/msg/Pose}，比上面 Jazzy 示例中的包名多了 \code{_msgs}。两者的话题名都是 \code{/turtle1/pose}。后面的 \code{ros2 topic echo} 命令会自动识别类型，手动指定类型时请以本机查询结果为准。
+最后一行给出了话题名 \code{/turtle1/pose} 和消息类型 \code{turtlesim/msg/Pose}。用 \code{ros2 topic echo} 读取位姿时，指定话题名即可。
 
 从模拟器的角度看，速度指令要从外部读入，所以出现在 \code{Subscribers} 下。位姿由模拟器计算并发出，所以列在 \code{Publishers} 下。一个节点可以在不同话题上同时承担这两种角色。
 
@@ -69,7 +69,7 @@ ros2 topic echo /turtle1/pose --once
 \end{BookPanel}
 如果海龟还停在初始位置，可以看到类似下面的数值。这里将坐标保留到小数点后两位。
 
-\begin{BookPanel}{示例输出\quad 初始位姿}{Pose}
+\begin{BookPanel}{预期输出\quad 初始位姿}{Pose}
 \begin{lstlisting}[style=bookOutput]
 x: 5.54
 y: 5.54
@@ -169,8 +169,6 @@ B 的状态 & 发布端 & 订阅端 & 解释\\
 速度发布端等待匹配 & 名称拼写或 QoS 有差异 & \code{ros2 topic info -v /turtle1/cmd_vel} & 对照订阅端名称、类型和可靠性\\
 \end{troubleshoottable}
 
-\keypoint{思考与练习}\quad 在 B 和 C 各启动一个连续位姿订阅，再关闭其中一个。先画出两次计算图，再核对订阅端数量。若改用一次性订阅，怎样证明程序确实收到过一条消息？
-
-\keypoint{参考思路}\quad 两个独立订阅端先后变为一个，发布端始终只有一个。一次性订阅要保留终端打印的完整消息和正常退出记录。若用 AI 工具辅助画图，可把两次查询结果交给它，逐条核查箭头方向，特别留意它是否把话题误画成节点。
-
-\keypoint{本节小结}\quad 节点负责具体任务，接口规定数据如何流动。我们已经能从终端观察到订阅程序的启动、收取消息和退出。下一节将用 \code{rclpy} 把这些行为组织到一个节点类中。
+\begin{note}
+在终端 B 按 Ctrl+C 停止订阅后，海龟窗口仍然开着，模拟器也仍在发布位姿。要结束实验，还需在终端 A 停止模拟器。下一节我们将用 \code{rclpy} 编写节点，把创建发布者、定时发送消息和退出时的清理工作放到同一个程序里。
+\end{note}
