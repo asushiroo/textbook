@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.16)
+project(param_lab)
+find_package(ament_cmake REQUIRED)
+install(PROGRAMS experiment.py DESTINATION lib/${PROJECT_NAME} RENAME experiment)
+install(FILES lab.launch.xml DESTINATION share/param_lab/launch)
+ament_package()

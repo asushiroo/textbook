@@ -1,0 +1,531 @@
+\section{动态参数（Parameter）读写与在线调参}
+\label{sec:04-06}
+\begingroup
+\tcbset{joule code panel/.append style={unbreakable}}
+
+第 4.5 节让小海龟转向 $3.0$ rad。当剩余角度不超过 $2.0$ rad 时，客户端请求取消。现在我们把门槛调到 $2.5$ rad。你觉得小海龟会多转半个弧度，还是少转半个弧度？
+
+先把答案写在纸上。如果每试一个数都要改源码、重新构建、再启动程序，很容易把两次实验的条件弄混。能不能让转向节点一直运行，只在两轮之间改一个数？
+
+\subsection{谁保存参数，谁使用参数}
+
+\paragraph{（1）在两个节点中找到该改的那一个}
+想象一台装有角度显示器的转台。若显示器在剩余角度小于设定值时亮灯，调高这个值就能提前亮灯。角度传感器照常测量，改变的是显示器判断何时提示的条件。小海龟实验也有这样的分工。
+
+\begin{definition}{参数}{04-06-param}
+参数是 ROS 2 节点按名称管理的配置项，具有确定的值和类型。节点可以声明参数，规定初值和修改条件。对于允许运行时修改的参数，其他程序可以在节点运行期间读取或请求更新其值。
+\end{definition}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\small,b/.style={draw=structurecolor,rounded corners=2pt,fill=structurecolor!4,align=center,minimum height=1.4cm},a/.style={->,>=stealth,thick,main}]
+\node[b,minimum width=2.4cm] (cli) at (0,0) {终端 B\\命令行工具};
+\node[b,minimum width=3.9cm] (ctrl) at (5.1,0) {\texttt{/turn\_lab}\\[3pt]\texttt{cancel\_at = 2.0}};
+\node[b,minimum width=2.8cm] (sim) at (10.7,0) {\texttt{/turtlesim}\\[3pt]执行转向};
+\draw[a] (1.2,.35)--node[above]{写入门槛}(3.15,.35);
+\draw[a] (3.15,-.35)--node[below]{读回当前值}(1.2,-.35);
+\draw[a] (7.05,.35)--node[above]{提交目标}(9.3,.35);
+\draw[a] (9.3,0)--(7.05,0);
+\draw[a] (7.05,-.35)--node[below]{请求取消}(9.3,-.35);
+\node[below] at (5.1,-1.05){转向节点根据动作反馈判断是否达到门槛};
+\end{tikzpicture}
+\caption{门槛保存在转向节点中，小海龟仿真器负责执行动作并返回反馈}
+\label{fig:04-06-owner}
+\end{figure}
+
+沿图~\ref{fig:04-06-owner} 的箭头看，仿真器把剩余角度发给转向节点。转向节点拿它与门槛比较，决定是否请求取消。因此，要查这个门槛，应当同时给出节点名 \code{/turn_lab} 和参数名 \code{cancel_at}。即使另一个节点也声明了同名参数，两个值仍各自保存。
+
+\paragraph{（2）写一个数和启动一次任务}
+把 \code{cancel_at} 设为 $2.5$ 后，静止的小海龟会立即旋转吗？本节把改设置和开始转向分成两个操作。要看清二者的区别，可以把前面几节学过的通信方式放在同一轮实验中。
+
+\begin{table}[H]
+\centering
+\caption{一次在线调参实验中四种通信方式的分工}
+\label{tab:04-06-roles}
+\begin{tabularx}{\linewidth}{L{.13\linewidth}L{.44\linewidth}Y}
+\toprule
+方式 & 本节使用的名称 & 要解决的问题\\
+\midrule
+参数 & \code{/turn_lab} 的 \code{cancel_at} & 下一轮采用多大的门槛\\
+服务 & \code{/turn_lab/start} & 能否开始一轮新实验\\
+动作 & \code{/turtle1/rotate_absolute} & 转到哪里，何时请求取消\\
+话题 & \code{/turtle1/pose} & 最终停在哪里，是否还在转\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{门槛越大，为什么反而可能转得越少}
+
+本节沿用上一节的转向条件。每轮从零朝向出发，目标为 $3.0$ rad。小海龟向目标转动时，已经转过的角度在增加，剩余角度却在减小。把门槛记为 $c$，当前朝向记为 $\theta$，在本轮转向区间内，客户端第一次观测到下式成立就请求取消。
+\[
+   |3.0-\theta|\leq c .
+\]
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=3.55cm,y=1cm,font=\small]
+\foreach \y/\c/\x in {1.4/2.5/0.5,0/2.0/1.0}{
+\draw[line width=3pt,structurecolor!24] (0,\y)--(3,\y);
+\draw[line width=3pt,main] (0,\y)--(\x,\y);
+\fill[main] (\x,\y) circle(2.6pt);
+\node[above] at (\x,\y) {$\x$};
+\node[left] at (0,\y) {$c=\c$};
+\node[above] at (2.13,\y) {剩余 $\c$ rad};
+\draw[structurecolor] (3,\y-.1)--(3,\y+.1);}
+\node[below] at (0,-.12) {起点 $0$};
+\node[below] at (3,-.12) {目标 $3.0$ rad};
+\end{tikzpicture}
+\caption{深色线段表示产生取消请求前预计转过的角度，圆点表示理论触发位置}
+\label{fig:04-06-limit}
+\end{figure}
+
+\begin{example}[读数从大往小走]
+剩余角度依次为 $3.000$、$2.488$、$1.992$ rad。只看这三条反馈，门槛分别为 $2.5$ 和 $2.0$ rad 时，最先满足条件的是哪一条？
+\end{example}
+\begin{solution}
+$2.488$ 已经小于 $2.5$，却仍大于 $2.0$。前一种设置在第二条就满足条件，后一种要等到第三条。图~\ref{fig:04-06-limit} 中两个圆点相差 $0.5$ rad，门槛较大的一轮先触发。最终停下来的角度还要从位姿话题读取。
+\end{solution}
+
+\subsection{读懂参数从写入到生效的过程}
+
+打开工作空间 \code{ros2_ws} 中的 \code{src/param_lab/experiment.py}。与上一节运行一轮就退出的程序相比，这个节点每完成一次转向，都会回到等待状态。只要进程还在，就可以继续读取或修改它的参数。
+
+\paragraph{（1）声明参数，检查新值}
+在构造函数中，先登记负责检查的回调，再声明参数。这样，启动时传入的初值也要经过这道检查。
+
+\begin{BookPanel}{Python\quad 在转向节点的构造函数中登记检查函数和初值}{experiment.py}
+\begin{lstlisting}[style=bookSource]
+self.add_on_set_parameters_callback(self.validate)
+self.declare_parameter('cancel_at', 2.0)
+\end{lstlisting}
+\end{BookPanel}
+
+声明时的 \code{2.0} 让节点按双精度浮点数管理这个参数。命令行中的 \code{2} 和 \code{2.0} 数学上相等，解析出来的类型却不同。前者是整数，后者才符合本例的声明。
+
+\begin{BookPanel}{Python\quad 检查候选值是否在本实验允许的范围内}{experiment.py}
+\begin{lstlisting}[style=bookSource]
+def validate(self, params):
+    for p in params:
+        if p.name == 'cancel_at' and not 0.1 <= p.value <= 2.9:
+            return SetParametersResult(successful=False,
+                                       reason='expected 0.1 to 2.9 rad')
+    return SetParametersResult(successful=True)
+\end{lstlisting}
+\end{BookPanel}
+
+为什么选 $0.1$ 到 $2.9$？本实验的初始余量是 $3.0$ rad。门槛达到这个值时，第一条反馈就可能触发取消。另一端若过于接近零，动作可能先达到自身的完成条件。我们给两端各留一点余量，方便观察中途取消。这个范围由示例程序规定，仅适用于这里的实验条件。
+
+检查函数只回答是否接受新值。若写入被拒绝，原来的有效参数仍然保留。这样就能在报错后继续做实验，无须重启节点。
+
+\paragraph{（2）确定哪一轮采用新值}
+沿着启动服务的回调往下读，找到程序把节点参数复制给本轮任务的那一行。
+
+\begin{BookPanel}{Python\quad 收到启动请求时读取一次参数}{experiment.py}
+\begin{lstlisting}[style=bookSource]
+def start(self, request, response):
+    if self.busy:
+        response.message = 'busy'
+        return response
+    self.limit = self.get_parameter('cancel_at').value
+    self.busy = True
+    response.success = True
+    response.message = f'queued cancel_at={self.limit:.3f}'
+    return response
+\end{lstlisting}
+\end{BookPanel}
+
+启动请求到来时，节点把当前参数复制到 \code{self.limit}，并在服务响应中报告本轮采用的值。若已有任务在执行，节点回复 \code{busy}，原任务继续运行。
+
+\begin{BookPanel}{Python\quad 执行期间用本轮保存的门槛判断反馈（节选）}{experiment.py}
+\begin{lstlisting}[style=bookSource]
+reached = self.left is not None and self.left <= self.limit
+if reached or monotonic() >= end:
+    cause = f'remaining={self.left:.3f}' if reached else 'deadline'
+    reply = self.wait(handle.cancel_goal_async())
+\end{lstlisting}
+\end{BookPanel}
+
+\code{self.left} 保存最近一次反馈的剩余角度绝对值。程序仍保留上一节的 8 秒等待时限。本轮采用的门槛只在启动时读取一次，即使运行中成功改了参数，也要等下一轮才会使用新值。
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\small,x=1cm,y=1cm]
+\foreach \x/\title in {0/启动第一轮,4/在线写入,8/启动第二轮}{
+\node at (\x,1.1){\title};
+\draw[dashed,structurecolor!60] (\x,.8)--(\x,-1.55);}
+\node[left] at (-.35,.22){节点参数};
+\node[left] at (-.35,-.95){本轮门槛};
+\draw[thick,structurecolor] (0,.22)--(4,.22)--(4,.57)--(9.3,.57);
+\draw[thick,main] (0,-.95)--(6,-.95);
+\draw[thick,main] (8,-.6)--(9.3,-.6);
+\node[above] at (1.8,.22){$0.1$};
+\node[above] at (6,.57){$2.5$};
+\node[below] at (2,-.95){$0.1$};
+\node[below] at (8.7,-.6){$2.5$};
+\node[below] at (6,-.95){第一轮结束};
+\end{tikzpicture}
+\caption{运行中写入的参数与当前任务实际采用的门槛，横向表示事件先后}
+\label{fig:04-06-snapshot}
+\end{figure}
+
+图~\ref{fig:04-06-snapshot} 中，第一轮以 $0.1$ rad 启动。途中将参数改为 $2.5$ rad，查询命令会读到 $2.5$，而第一轮结束日志仍显示 $0.1$。两次读数来自不同位置。若希望正在执行的任务也立即采用新设置，就得重新考虑程序在哪里读取参数。
+
+\subsection{双终端实验：在同一进程中改变门槛}
+
+\paragraph{（1）启动仿真器和转向节点}
+使用 Ubuntu 24.04 和 ROS 2 Jazzy，关闭上一节留下的仿真器。将配套的 \code{param_lab} 放在 \code{ros2_ws/src} 下。这一节只需构建这个包。打开两个 Bash 终端，分别进入 \code{ros2_ws} 根目录。
+
+\begin{BookPanel}{终端 A、B\quad 加载环境并核对通信域}{Bash}
+\begin{lstlisting}[style=bookCommand]
+source /opt/ros/jazzy/setup.bash
+export ROS_DOMAIN_ID=51
+export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+unset ROS_STATIC_PEERS
+echo "$ROS_DISTRO $ROS_DOMAIN_ID"
+\end{lstlisting}
+\end{BookPanel}
+
+两边都显示 \code{jazzy 51} 后，在 A 构建程序。看到构建成功的提示后，再加载工作空间并启动实验。
+
+\begin{BookPanel}{终端 A\quad 构建功能包，用一条命令启动两个节点}{Bash}
+\begin{lstlisting}[style=bookCommand]
+colcon build --packages-select param_lab \
+  --cmake-args -DPython3_EXECUTABLE=/usr/bin/python3
+source install/local_setup.bash
+ros2 launch param_lab lab.launch.xml
+\end{lstlisting}
+\end{BookPanel}
+
+启动文件同时打开小海龟窗口和转向节点，A 留着看日志。此时小海龟停在中央，等待启动请求。B 只用系统提供的命令和接口，直接执行下面的查询。
+
+\begin{BookPanel}{终端 B\quad 依次查看参数名、类型和当前值}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 param list /turn_lab
+ros2 param list /turtlesim
+ros2 param describe /turn_lab cancel_at
+ros2 param get /turn_lab cancel_at
+\end{lstlisting}
+\end{BookPanel}
+
+\begin{BookPanel}{输出\quad 从查询结果中找出与门槛有关的行}{终端}
+\begin{lstlisting}[style=bookOutput]
+  cancel_at
+Parameter name: cancel_at
+  Type: double
+  Constraints:
+Double value is: 2.0
+\end{lstlisting}
+\end{BookPanel}
+
+比较两个列表，只有 \code{/turn_lab} 列出了 \code{cancel_at}。在 \code{/turtlesim} 中能找到 \code{background_r} 等背景颜色参数。这里的 \code{Constraints} 下面是空的，为什么前面又说取值有范围？\code{describe} 读取参数描述信息，本例把范围判断写在 Python 检查函数中，没有在描述信息里另填区间。稍后我们会用一次越界写入检查它是否起作用。
+
+\paragraph{（2）先用默认值测一次}
+程序会在每轮开始时自动把小海龟放到 $(5.5,5.5)$，朝向设为零。无须再定义上一节的 \code{start_pose}。在 B 定义下列函数，便于反复启动同一个实验。
+
+\begin{BookPanel}{终端 B\quad 定义启动命令，随后调用一次}{Bash}
+\begin{lstlisting}[style=bookCommand]
+turn_once() {
+  ros2 service call /turn_lab/start std_srvs/srv/Trigger '{}'
+}
+turn_once
+\end{lstlisting}
+\end{BookPanel}
+
+\begin{BookPanel}{输出\quad 终端 B 收到的启动答复（节选）}{终端}
+\begin{lstlisting}[style=bookOutput]
+std_srvs.srv.Trigger_Response(success=True, message='queued cancel_at=2.000')
+\end{lstlisting}
+\end{BookPanel}
+
+\code{queued} 表示节点已经接下这一轮任务。本轮门槛为 $2.0$ rad。此时 B 可能已经回到命令提示符，小海龟却还在转动。请看 A，等到显示终态再读位姿。
+
+\begin{BookPanel}{输出\quad 终端 A 的动作记录，省略日志前缀}{终端}
+\begin{lstlisting}[style=bookOutput]
+remaining=1.992 cancel accepted=True
+cancel_at=2.000 status=CANCELED
+\end{lstlisting}
+\end{BookPanel}
+
+\begin{BookPanel}{终端 B\quad 看到本轮终态后，独立读取一次位姿}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 topic echo /turtle1/pose --once
+\end{lstlisting}
+\end{BookPanel}
+
+本次读到 \code{theta} 约为 $1.024$ rad，\code{angular_velocity} 为零。记下这两个数，下一轮仍从同一个起点出发，保持目标和程序不变。
+
+\paragraph{（3）把门槛提高到 2.5，再启动一轮}
+保持 A 运行，在 B 只修改参数。先读回节点保存的值，暂时不要调用启动服务。
+
+\begin{BookPanel}{终端 B\quad 在线写入并立即读回}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 param set /turn_lab cancel_at 2.5
+ros2 param get /turn_lab cancel_at
+\end{lstlisting}
+\end{BookPanel}
+
+\begin{BookPanel}{输出\quad 写入成功，节点保存的值已经改变}{终端}
+\begin{lstlisting}[style=bookOutput]
+Set parameter successful
+Double value is: 2.5
+\end{lstlisting}
+\end{BookPanel}
+
+先看窗口，小海龟仍停在上一轮结束的位置。写入参数没有发起动作。接下来运行 \code{turn_once}，先看 B 显示的 \code{queued cancel_at=2.500}，再等 A 打印下面两行。
+
+\begin{BookPanel}{输出\quad 终端 A 使用新门槛时的记录}{终端}
+\begin{lstlisting}[style=bookOutput]
+remaining=2.488 cancel accepted=True
+cancel_at=2.500 status=CANCELED
+\end{lstlisting}
+\end{BookPanel}
+
+在 B 再执行 \code{ros2 topic echo /turtle1/pose --once}，读到的朝向约为 $0.528$ rad。比较两轮停转位置，$1.024-0.528=0.496$ rad，与开始预计的半个弧度很接近。两轮触发时读到的余量都略小于门槛，因为程序只在收到一条条离散反馈时才能观测到余量的变化。
+
+\paragraph{（4）故意写错两次，检查旧值是否保留}
+先别关闭 A。试着写入 \code{3.5} 和 \code{2}。前者的类型正确，后者的数值在允许范围内。猜一猜哪一个能通过检查？
+
+\begin{BookPanel}{终端 B\quad 尝试越界值和整数，再读回当前值}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 param set /turn_lab cancel_at 3.5
+ros2 param set /turn_lab cancel_at 2
+ros2 param get /turn_lab cancel_at
+\end{lstlisting}
+\end{BookPanel}
+
+\begin{BookPanel}{输出\quad 两次写入被拒绝的原因}{终端}
+\begin{lstlisting}[style=bookOutput]
+Setting parameter failed: expected 0.1 to 2.9 rad
+Setting parameter failed: Wrong parameter type, expected 'Type.DOUBLE' got 'Type.INTEGER'
+Double value is: 2.5
+\end{lstlisting}
+\end{BookPanel}
+
+回看 \code{describe} 的输出，\code{Constraints} 为空，只能说明描述信息没有列出范围。试写 $3.5$ 时看到的报错正是 \code{validate} 返回的理由。再试整数 \code{2}，这次连类型检查都没有通过。
+
+\begin{table}[H]
+\centering
+\caption{同一个浮点参数的四次写入，按输入形式比较}
+\label{tab:04-06-checks}
+\begin{tabularx}{\linewidth}{L{.15\linewidth}L{.24\linewidth}L{.25\linewidth}Y}
+\toprule
+输入 & 类型检查 & 范围检查 & 处理结果\\
+\midrule
+\code{2.5} & 浮点，通过 & 通过 & 接受，值为 2.5\\
+\code{3.5} & 浮点，通过 & 超过上限 2.9 & 拒绝，仍为 2.5\\
+\code{2} & 整数，未通过 & 未进入检查函数 & 拒绝，仍为 2.5\\
+\code{2.0} & 浮点，通过 & 通过 & 接受，恢复到 2.0\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\clearpage
+\paragraph{（5）恢复原值，复查停转位置}
+现在验证表~\ref{tab:04-06-checks} 的最后一行。在 B 中给刚才的整数补上小数点和零，再启动第三轮。
+
+\begin{BookPanel}{终端 B\quad 恢复浮点值并重新启动一轮}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 param set /turn_lab cancel_at 2.0
+turn_once
+\end{lstlisting}
+\end{BookPanel}
+
+等 A 显示 \code{status=CANCELED} 后，在 B 执行 \code{ros2 topic echo /turtle1/pose --once}。本轮读到的位姿如下。
+
+\begin{BookPanel}{输出\quad 恢复原值后读到的位姿}{终端}
+\begin{lstlisting}[style=bookOutput]
+x: 5.5
+y: 5.5
+theta: 1.0240000486373901
+linear_velocity: 0.0
+angular_velocity: 0.0
+\end{lstlisting}
+\end{BookPanel}
+
+把三次记录按顺序排在一起。门槛从启动答复读取，触发余量从 A 的日志读取，停止朝向取自位姿消息。
+
+\begin{table}[H]
+\centering
+\caption{同一转向节点连续三轮的实测值，角度单位为 rad}
+\label{tab:04-06-compare}
+\begin{tabularx}{\linewidth}{L{.21\linewidth}YYY L{.19\linewidth}}
+\toprule
+轮次 & 本轮门槛 & 触发余量 & 停止朝向 & 动作终态\\
+\midrule
+第一次，默认 & 2.000 & 1.992 & 1.024 & \code{CANCELED}\\
+第二次，调高 & 2.500 & 2.488 & 0.528 & \code{CANCELED}\\
+第三次，恢复 & 2.000 & 1.992 & 1.024 & \code{CANCELED}\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+三轮的角速度读数都回到了零。图~\ref{fig:04-06-return} 中，恢复原值后，小海龟又朝向了第一轮的方向。不同轮次的读数末位可能略有变化。
+
+\begin{figure}[H]
+\centering
+\begin{minipage}{.43\linewidth}\centering
+\includegraphics[width=.77\linewidth]{chapters/chapter04/images/ch04_s06_raised.png}\\[2pt]
+\small 第二轮，$2.5$ rad，停在 $0.528$ rad
+\end{minipage}\hspace{.04\linewidth}
+\begin{minipage}{.43\linewidth}\centering
+\includegraphics[width=.77\linewidth]{chapters/chapter04/images/ch04_s06_restored.png}\\[2pt]
+\small 第三轮，$2.0$ rad，停在 $1.024$ rad
+\end{minipage}
+\caption{调高门槛后再恢复原值，比较小海龟头部的指向（仿真窗口局部）}
+\label{fig:04-06-return}
+\end{figure}
+
+\clearpage
+\subsection{参数改过以后，重启还会保留吗}
+
+这里容易漏掉一个步骤。上一轮刚把门槛恢复到 $2.0$，它恰好也是启动时的默认值。直接重启，读数前后相同，无法判断上次的修改有没有保留。先把参数设成一个与默认值不同的数。
+
+\begin{BookPanel}{终端 B\quad 记录退出前的值}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 param set /turn_lab cancel_at 2.5
+ros2 param get /turn_lab cancel_at
+\end{lstlisting}
+\end{BookPanel}
+
+确认读到 $2.5$ 后，在 A 按 \code{Ctrl+C} 关闭两个节点，随后在原终端重新启动。
+
+\begin{BookPanel}{终端 A\quad 不带额外设置重新启动}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 launch param_lab lab.launch.xml
+\end{lstlisting}
+\end{BookPanel}
+
+等小海龟窗口出现，在 B 执行 \code{ros2 param get /turn_lab cancel_at}。结果恢复为 \code{2.0}。在线写入改变的是上一个进程中节点保存的参数。再次启动时，初值从哪里来？
+
+\begin{BookPanel}{接口\quad 同时启动两个节点，并把启动参数传给转向节点}{lab.launch.xml}
+\begin{lstlisting}[style=bookSource,language={}]
+<launch>
+  <arg name="limit" default="2.0"/>
+  <node pkg="turtlesim" exec="turtlesim_node" output="screen"/>
+  <node pkg="param_lab" exec="experiment" output="screen">
+    <param name="cancel_at" value="$(var limit)"/>
+  </node>
+</launch>
+\end{lstlisting}
+\end{BookPanel}
+
+文件中有两个名字。\code{limit} 供启动命令使用，默认值为 \code{2.0}。启动文件把它传给节点的 \code{cancel_at}。在 A 按 \code{Ctrl+C}，这次把希望采用的初值写进启动命令。
+
+\begin{BookPanel}{终端 A\quad 使新节点从 2.5 开始运行}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 launch param_lab lab.launch.xml limit:=2.5
+\end{lstlisting}
+\end{BookPanel}
+
+在 B 重复刚才的查询，这次应读到 \code{Double value is: 2.5}。若明天还要复现实验，保留这条带初值的启动命令即可。运行中再调整时，仍然写 \code{ros2 param set /turn_lab cancel_at}，后面接新的浮点值。
+
+\begin{table}[H]
+\centering
+\caption{对同一个参数执行三次查询，观察启动设置的作用}
+\label{tab:04-06-restart}
+\begin{tabularx}{\linewidth}{L{.36\linewidth}L{.20\linewidth}Y}
+\toprule
+查询时机 & 读回值（rad） & 数值来源\\
+\midrule
+在线写入后，退出前 & 2.5 & 本次运行中的写入操作\\
+按默认方式重启后 & 2.0 & 启动文件中声明的默认值\\
+指定 \code{limit:=2.5} 重启后 & 2.5 & 启动命令提供的初值\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\clearpage
+\subsection{再做一次对照：转到一半时改参数}
+
+前面都在两轮之间写入。这次我们要验证图~\ref{fig:04-06-snapshot} 中的判断。在 A 按 \code{Ctrl+C}，重新启动时将门槛设为 $0.1$ rad，给在线写入留出时间。
+
+\begin{BookPanel}{终端 A\quad 延后第一轮的取消时刻}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 launch param_lab lab.launch.xml limit:=0.1
+\end{lstlisting}
+\end{BookPanel}
+
+在 B 先用 \code{ros2 param get /turn_lab cancel_at} 确认初值为 \code{0.1}，再一次粘贴下面三行。若重新打开过 B，先重新设置通信环境并定义 \code{turn_once}。
+
+\begin{BookPanel}{终端 B\quad 发起任务后立即写入并查询}{Bash}
+\begin{lstlisting}[style=bookCommand]
+turn_once
+ros2 param set /turn_lab cancel_at 2.5
+ros2 param get /turn_lab cancel_at
+\end{lstlisting}
+\end{BookPanel}
+
+先看 B 的启动答复和写入结果，核对写入成功时 A 是否还没有打印本轮的终态。
+
+\begin{BookPanel}{输出\quad 同一轮中，启动答复与参数查询给出不同的值（节选）}{终端}
+\begin{lstlisting}[style=bookOutput]
+std_srvs.srv.Trigger_Response(success=True, message='queued cancel_at=0.100')
+Set parameter successful
+Double value is: 2.5
+\end{lstlisting}
+\end{BookPanel}
+
+等 A 打印 \code{status=CANCELED}，在 B 执行 \code{ros2 topic echo /turtle1/pose --once}，记下 \code{theta}。保持两个节点运行，在 B 直接执行 \code{turn_once}，不再写入参数。等第二轮结束后，再用同一条命令读一次位姿。
+
+\begin{BookPanel}{输出\quad 终端 A 中前后两轮的实测记录}{终端}
+\begin{lstlisting}[style=bookOutput]
+remaining=0.088 cancel accepted=True
+cancel_at=0.100 status=CANCELED
+remaining=2.488 cancel accepted=True
+cancel_at=2.500 status=CANCELED
+\end{lstlisting}
+\end{BookPanel}
+
+\begin{figure}[H]
+\centering
+\begin{minipage}{.44\linewidth}\centering
+\includegraphics[width=.84\linewidth]{chapters/chapter04/images/ch04_s06_active.png}\\[3pt]
+\small 本轮采用 $0.1$ rad，停在 $2.928$ rad
+\end{minipage}\hspace{.04\linewidth}
+\begin{minipage}{.44\linewidth}\centering
+\includegraphics[width=.84\linewidth]{chapters/chapter04/images/ch04_s06_next.png}\\[3pt]
+\small 下一轮采用 $2.5$ rad，停在 $0.528$ rad
+\end{minipage}
+\caption{两次查询位姿时，节点参数都为 2.5 rad，小海龟的朝向却不同}
+\label{fig:04-06-live}
+\end{figure}
+
+图~\ref{fig:04-06-live} 左图中，本轮仍用启动时保存的 $0.1$，直到余量降至 $0.088$ rad 才请求取消。右图中，下一轮启动时才读到 $2.5$，所以小海龟更早停下。
+
+\subsection{在什么时刻读取参数}
+
+若写入成功前 A 已经打印终态，这次只能验证两轮之间可以改值。请用 $0.1$ 重新启动，把三行命令一起执行，确认 B 显示写入成功时小海龟仍在转动。
+
+把第一轮的转向过程倒回到剩余角度恰好为 $2.2$ rad 的时刻。假设新值 $2.5$ 已经写入，旧值是 $0.1$。如果你来写这个程序，此时该不该请求取消？
+
+\begin{table}[H]
+\centering
+\caption{在同一条反馈到达时，两种读取方式会得到不同的判断}
+\label{tab:04-06-timing}
+\begin{tabularx}{\linewidth}{L{.28\linewidth}L{.25\linewidth}Y}
+\toprule
+读取时机 & 本次比较 & 对当前任务的影响\\
+\midrule
+启动时读取一次 & $2.2>0.1$ & 继续转向，下一轮再读新值\\
+处理每条反馈时读取 & $2.2\leq 2.5$ & 处理这条反馈时就请求取消\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+本节程序采用第一种方式，便于让同一轮的判断条件保持一致。第二行是设计推演。若将读取语句放进反馈回调，写入后的下一条反馈就能用上新值。倘若反馈中断，回调也不会执行，程序仍需保留独立的超时判断。
+
+排查时，先看 B 的 \code{get} 结果确认节点保存了什么，再看启动答复中的 \code{queued} 确认本轮取了什么值，最后用 A 的终态和位姿话题检查执行结果。
+
+\begin{troubleshoottable}{从查询结果和转向记录定位调参问题}{tab:04-06-check}
+找不到节点 & 启动未完成或通信域不同 & \code{ros2 node list} & 确认两个节点都在，核对通信域\\
+参数未声明 & 查错节点或参数名 & \code{ros2 param list}\newline\code{/turn_lab} & 用列表中的完整名称\\
+读回值变了，本轮轨迹未变 & 本轮已保存原门槛 & \code{ros2 param get}\newline\code{/turn_lab cancel_at} & 比较下一轮的启动答复与终态日志\\
+服务回复 \code{busy} & 上一次任务仍在执行 & \code{ros2 topic echo}\newline\code{/turtle1/pose}\newline\code{--once} & 等 A 打印上轮终态后再启动\\
+\end{troubleshoottable}
+\FloatBarrier
+
+完成记录后，在 A 按 \code{Ctrl+C} 退出。下次不带 \code{limit} 启动时，节点仍采用 $2.0$。
+
+\paragraph{思考}
+若要把每次实验的停止朝向连续画到屏幕上，可以反复查询 \code{cancel_at} 吗？在表~\ref{tab:04-06-roles} 中找出真正提供朝向的数据来源。若曲线看起来不够平滑，怎样测量这个数据源每秒送来了多少条消息？
+\endgroup
