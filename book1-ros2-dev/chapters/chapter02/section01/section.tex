@@ -1,0 +1,129 @@
+\section{Ubuntu 与 ROS 2 发行版环境核验}
+\label{sec:02-01}
+
+打开一个终端，海龟模拟器顺利启动了。再开一个终端，准备让海龟动起来，屏幕上却出现了 \code{ros2: command not found}。两个终端共用一套系统，为什么只有一个能找到命令？我们就用这只海龟，逐项核对系统版本、当前终端的环境和程序实际使用的软件包。
+
+\subsection{确定示例的运行环境}
+
+运行海龟模拟器需要带图形桌面的 Ubuntu、ROS 2 和 \code{turtlesim} 功能包。下一节还要用 Python 编写节点，因此也要确认解释器能导入 ROS 2 的 Python 客户端库 \code{rclpy}。这些检查在同一台开发机上就能完成。
+
+本节和第 2.2 节的练习使用 Ubuntu 24.04 LTS 和 ROS 2 Jazzy Jalisco。核对 Ubuntu 软件源时看系统发行代号 \code{noble}，查找 ROS 2 安装目录时看发行版名称 \code{jazzy}。系统升级后，即使主目录里的源码还在，也要重新核对运行环境。
+
+\subsection{核对 Ubuntu 版本与处理器架构}
+
+打开 Bash 终端 A，读取系统版本文件，再查询软件包管理器使用的本机架构。如果在虚拟机中练习，就在虚拟机的桌面里打开终端。
+
+\begin{BookPanel}{终端 A\quad 查询系统版本与架构}{Bash}
+\begin{lstlisting}[style=bookCommand]
+grep -E '^(VERSION_ID|VERSION_CODENAME)=' /etc/os-release
+dpkg --print-architecture
+\end{lstlisting}
+\end{BookPanel}
+
+第一条命令只保留版本号和发行代号两行，第二条命令单独输出架构。以安装了 Ubuntu 24.04 的 x86-64 开发机为例，结果如下。
+
+\begin{BookPanel}{运行结果\quad 系统标识}{终端}
+\begin{lstlisting}[style=bookOutput]
+VERSION_ID="24.04"
+VERSION_CODENAME=noble
+amd64
+\end{lstlisting}
+\end{BookPanel}
+
+前两行可以用来核对软件源适用的系统版本。最后一行的 \code{amd64} 表示软件包的目标架构。若读到 \code{arm64}，应核对所选软件包是否提供对应的构建版本，不能仅凭这一项判定系统版本有误。
+
+\subsection{检查当前终端的 ROS 2 环境}
+
+安装软件时，环境脚本保存在磁盘上。打开终端时，Bash 只会执行启动文件中配置的命令。我们先看看磁盘上有哪些发行版，再看终端 A 已经加载了哪一个。
+
+\begin{BookPanel}{终端 A\quad 对照安装目录与当前环境}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ls /opt/ros
+printenv ROS_VERSION ROS_DISTRO
+\end{lstlisting}
+\end{BookPanel}
+
+第一条命令可能列出多个目录。第二条只打印已经设置的变量值。如果能看到 \code{jazzy} 目录，第二条却没有输出，先在当前终端加载脚本。若已加载其他发行版，应先检查 Bash 启动文件，在干净的终端中继续，避免混用两套库。
+
+\begin{BookPanel}{终端 A\quad 加载基础环境并检查命令路径}{Bash}
+\begin{lstlisting}[style=bookCommand]
+source /opt/ros/jazzy/setup.bash
+printenv ROS_VERSION ROS_DISTRO
+command -v ros2
+\end{lstlisting}
+\end{BookPanel}
+
+\code{source} 让 Bash 在当前终端执行脚本，成功时通常没有提示。接下来的两条命令分别显示 ROS 的主版本、发行版和命令所在的位置。
+
+\begin{BookPanel}{运行结果\quad 系统软件包安装方式下的典型路径}{终端}
+\begin{lstlisting}[style=bookOutput]
+2
+jazzy
+/opt/ros/jazzy/bin/ros2
+\end{lstlisting}
+\end{BookPanel}
+
+现在已经能找到命令了。启动海龟之前，还要确认 ROS 2 能找到模拟器，并检查下一节要用的 Python 库。
+
+\begin{BookPanel}{终端 A\quad 核对功能包与 Python 模块}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 pkg prefix turtlesim
+ros2 pkg xml turtlesim | grep '<version>'
+ros2 pkg prefix rclpy
+python3 -c "import rclpy; print(rclpy.__file__)"
+\end{lstlisting}
+\end{BookPanel}
+
+本例中两个安装前缀通常都是 \code{/opt/ros/jazzy}。第二条命令读出模拟器自身的版本号，同一 ROS 2 发行版内也可能有多个修订版本。最后一条输出 Python 实际导入的文件路径。若能查到包却无法导入模块，先用 \code{command -v python3} 检查是否误用了虚拟环境中的解释器。
+
+\subsection{用海龟模拟器完成核验清单}
+
+在终端 A 中启动模拟器。程序运行期间，这个终端会持续显示日志，暂时不会返回命令提示符。
+
+\begin{BookPanel}{终端 A\quad 启动海龟模拟器}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 run turtlesim turtlesim_node
+\end{lstlisting}
+\end{BookPanel}
+
+\code{ros2 run} 后面先写包名，再写可执行程序名。看到蓝色窗口中央出现一只海龟后，保持窗口打开，另开终端 B。先观察新终端是否已经设置发行版，再加载同一套基础环境。
+
+\begin{BookPanel}{终端 B\quad 启动键盘控制程序}{Bash}
+\begin{lstlisting}[style=bookCommand]
+printenv ROS_DISTRO
+source /opt/ros/jazzy/setup.bash
+ros2 run turtlesim turtle_teleop_key
+\end{lstlisting}
+\end{BookPanel}
+
+把键盘焦点留在终端 B，按一次上方向键。等海龟停下后，按左方向键转向，再按一次上方向键。观察海龟留下的两段轨迹。若第一次查询为空而加载后能正常控制，开头的问题就有了答案。终端 A 中执行的脚本只改变了该终端及其后续子进程的环境。
+
+\begin{table}[htbp]
+\centering
+\caption{海龟模拟器运行环境核验清单}
+\label{tab:02-01-checklist}
+\small
+\begin{tabularx}{\linewidth}{L{0.22\linewidth}YY}
+\toprule
+核验项目 & 本例的核对依据 & 应记录的实际结果 \\
+\midrule
+系统与架构 & Ubuntu 24.04，软件包适配本机 & 版本号、发行代号与架构 \\
+终端 A、B & 均使用 ROS 2 Jazzy & 各终端加载前后的发行版 \\
+模拟器 & 能定位并启动 \code{turtlesim} & 安装前缀、包版本与窗口状态 \\
+Python 环境 & 能导入 \code{rclpy} & 解释器与模块的实际路径 \\
+运行验证 & 键盘输入能改变海龟的运动 & 转向前后轨迹是否符合预期 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+按表~\ref{tab:02-01-checklist} 记录实际值，逐项标明“匹配”“不匹配”或“待核查”。例如，能打开窗口却没有测试键盘时，最后一项仍应写“待核查”。遇到异常时，可按表~\ref{tab:02-01-troubleshoot} 从最先失败的一步查起。
+
+\begin{troubleshoottable}{海龟模拟器环境核验中的常见问题}{tab:02-01-troubleshoot}
+找不到 \code{ros2} & 当前终端未加载环境 & \code{command -v ros2} & 在该终端加载基础环境脚本 \\
+找不到模拟器包 & 未安装或发行版选错 & \code{ros2 pkg prefix turtlesim} & 核对发行版，缺包时安装对应版本 \\
+窗口已打开，按键无效 & 键盘焦点错误或两端域号不同 & 两端执行 \code{printenv ROS_DOMAIN_ID} & 选中终端 B，统一域号后重启程序 \\
+\end{troubleshoottable}
+
+\begin{note}
+若已配置 ROS 2 软件源，确认缺包后可执行 \code{sudo apt install ros-jazzy-turtlesim}。练习结束时，在两个终端中分别按 Ctrl+C 停止程序。下一节我们将自己创建功能包，观察它从源码目录进入 ROS 2 查找路径的过程。
+\end{note}
