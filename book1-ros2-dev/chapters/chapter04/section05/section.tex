@@ -1,0 +1,396 @@
+\section{动作（Action）长时任务目标、反馈与安全取消机制}
+\label{sec:04-05}
+\begingroup
+\tcbset{joule code panel/.append style={unbreakable}}
+
+上一节让小海龟直接出现在指定位置，一眨眼，两条平行线就画好了。这一次让它留在原地，慢慢转向左侧。转到一半，操作者发现方向选错了。此时再发一条“转回原位”的指令，小海龟会停在当前位置吗？
+
+转回原位还得再转一段。我们想做的是撤销正在执行的那次转向，并确认小海龟确实停了下来。先看执行期间两端需要交换哪些信息。
+
+\subsection{从一次转向看目标、反馈和结果}
+
+\paragraph{（1）把一次任务从头跟到尾}
+如果只订阅 \code{/turtle1/pose}，我们可以看到朝向一直在变。后来角速度变成了零，可能已经到达目标，也可能有人中途取消了任务。单凭这一条位姿消息，能分清两种情况吗？
+
+\begin{definition}{动作}{04-05-action}
+动作是 ROS 2 中用于管理任务执行过程的通信方式。客户端提交目标，服务端决定是否接受。执行期间，服务端可以多次发送反馈，客户端也可以请求取消。任务结束后，客户端可以取得终态和结果数据。
+\end{definition}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\small,flow/.style={->,>=stealth,thick,structurecolor}]
+\node at (0,0){动作客户端};
+\node at (9,0){动作服务端};
+\foreach \x in {0,9}{\draw[dashed,structurecolor] (\x,-.32)--(\x,-4.75);}
+\draw[flow] (0,-.87)--node[above]{提交目标：转到 $3.0$ rad} (9,-.87);
+\draw[flow] (9,-1.57)--node[above]{接受目标} (0,-1.57);
+\draw[flow] (0,-2.27)--node[above]{请求这次任务的最终结果} (9,-2.27);
+\draw[flow,main] (9,-2.97)--node[above]{反馈：还差 $2.488$ rad} (0,-2.97);
+\draw[flow,main] (9,-3.67)--node[above]{反馈：还差 $1.976$ rad，随后继续更新} (0,-3.67);
+\draw[flow] (9,-4.47)--node[above]{返回终态与结果数据} (0,-4.47);
+\end{tikzpicture}
+\caption{一次正常转向的交互过程，时间从上向下推进}
+\label{fig:04-05-flow}
+\end{figure}
+
+图~\ref{fig:04-05-flow} 中，客户端刚知道目标已被接受，就去请求结果。这个请求会一直等到任务结束才得到最终答复。等待期间，客户端仍能处理反馈。每次提交的目标都有自己的标识，即使两次要求转到相同的方向，也能指定取消哪一次。
+
+\paragraph{（2）读懂动作接口中的两条分隔线}
+第 4.4 节用一条分隔线区分请求和响应。小海龟的转向动作多了一条分隔线。去掉注释后，接口文件只有五行。
+
+\begin{BookPanel}{接口\quad 绝对转向动作的字段}{RotateAbsolute.action}
+\begin{lstlisting}[style=bookSource,language={}]
+float32 theta
+---
+float32 delta
+---
+float32 remaining
+\end{lstlisting}
+\end{BookPanel}
+
+接口文件依次写目标、结果、反馈。运行时，我们通常先看到反馈，最后才读到结果。把第二段当成反馈，就会在转向过程中找错字段。
+
+\begin{table}[H]
+\centering
+\caption{转向过程中三个角度量的读法，单位均为弧度}
+\label{tab:04-05-fields}
+\begin{tabularx}{\linewidth}{L{.22\linewidth}L{.22\linewidth}Y}
+\toprule
+字段 & 谁填写 & 回答的问题\\
+\midrule
+\code{theta} & 客户端 & 最终要朝向哪个方向\\
+\code{delta} & 服务端 & 最近一次计算时的起始朝向减当前朝向，按弧度归一化\\
+\code{remaining} & 服务端 & 从当前朝向到目标还差多少\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{example}[同一个目标发两次]
+小海龟从 $0$ rad 转到约 $1$ rad 时被取消。现在重新提交 \code{theta=3.0}，还需要转过多少弧度？
+\end{example}
+\begin{solution}
+目标给出的是绝对朝向。在本例中，当前位置到目标还差约 $3-1=2$ rad。若每轮实验都想从相同条件出发，就要先把朝向恢复为零。
+\end{solution}
+
+\subsection{发出取消请求后，什么时候算结束}
+
+\paragraph{（1）分清两次答复}
+假设转向目标已经被接受。操作者请求取消时，服务端可能还在执行，也可能刚刚完成了任务。若客户端在发送取消请求后立即退出，它就错过了判断这两种情况的机会。
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\small,b/.style={draw=structurecolor,rounded corners=2pt,fill=structurecolor!4,minimum height=.82cm,minimum width=2.55cm},a/.style={->,>=stealth,thick,main}]
+\node[b] (run) at (0,0) {执行中};
+\node[b] (ing) at (5,0) {正在取消};
+\node[b] (end) at (10,0) {已取消};
+\node[b] (ok) at (5,1.35) {成功完成};
+\node[b] (bad) at (5,-1.35) {异常中止};
+\draw[a] (run)--node[above]{接受取消}(ing);
+\draw[a] (ing)--node[above]{收尾完成}(end);
+\draw[a] (run.north)|-node[pos=.67,above]{达到目标}(ok.west);
+\draw[a] (run.south)|-node[pos=.67,below]{执行失败}(bad.west);
+\end{tikzpicture}
+\caption{已开始执行的目标可能经历的几条状态变化路径}
+\label{fig:04-05-state}
+\end{figure}
+
+沿图~\ref{fig:04-05-state} 的中间一行看。第一次答复说明哪些目标进入了取消流程，第二次答复给出目标的最终状态。只有读到 \code{CANCELED}，才能把这次任务记作已取消。若任务抢先完成，就应按实际收到的 \code{SUCCEEDED} 记录。服务端因执行失败而中止时，终态为 \code{ABORTED}。
+
+\paragraph{（2）再看小海龟是否停止}
+终态描述任务怎样结束，位姿中的角速度描述小海龟还转不转。本节在取得终态后再订阅位姿，连续取五条消息，记下角速度绝对值的最大值。这样，即使正负速度相互抵消，也不会误把平均值为零当成静止。
+
+如果结果一直没有返回，先把任务状态记为未知，检查位姿和服务端日志。关闭客户端只会结束本地程序。仿真中的取消请求依赖通信和服务端处理，不能代替设备急停。
+
+\subsection{读懂转向客户端}
+
+打开 \code{ros2_ws} 下的 \code{src/action_lab/experiment.py}。入口函数初始化 ROS 2 并创建节点，随后把命令行给出的运行方式交给 \code{run}。我们从一次目标的发送开始读。
+
+\begin{BookPanel}{Python\quad 发出目标，保存这次调用的句柄（节选）}{experiment.py}
+\begin{lstlisting}[style=bookSource]
+goal = RotateAbsolute.Goal(theta=3.0)
+future = client.send_goal_async(goal, feedback_callback=feedback)
+handle = wait(node, future, 'goal')
+if not handle.accepted:
+    raise SystemExit('goal rejected')
+print('accepted')
+result = handle.get_result_async()
+\end{lstlisting}
+\end{BookPanel}
+
+程序先用 \code{ActionClient} 连接 \code{/turtle1/rotate_absolute}。发送目标时注册的 \code{feedback} 回调会把最新余量存入 \code{remaining}。拿到句柄后，客户端可以用同一个句柄查询结果或取消目标。\code{result} 暂时保存等待中的对象，随后用 \code{result.done()} 检查答复是否就绪。
+
+\begin{BookPanel}{Python\quad 检查反馈和时间，满足条件时只请求一次取消（节选）}{experiment.py}
+\begin{lstlisting}[style=bookSource]
+deadline = monotonic() + (0.5 if mode == 'timeout' else 8.0)
+while not result.done():
+    rclpy.spin_once(node, timeout_sec=0.05)
+    if result.done():
+        break
+    reached = remaining is not None and abs(remaining) <= 2.0
+    expired = monotonic() >= deadline
+    if expired or (mode == 'cancel' and reached):
+        print('deadline' if expired else f'threshold={remaining:.3f}')
+        reply = wait(node, handle.cancel_goal_async(), 'cancel')
+        matched = any(g.goal_id == handle.goal_id for g in reply.goals_canceling)
+        print(f'cancel accepted={matched}')
+        break
+\end{lstlisting}
+\end{BookPanel}
+
+每轮循环给执行器一次处理事件的机会，随后先查结果，再决定是否请求取消。第一条反馈到达前，余量为 \code{None}，程序仍会检查时间。计时使用单调时钟，从接受目标后开始。这里的时限是客户端决定何时提出取消的依据，服务端还需要时间处理请求。
+
+循环中的 \code{matched} 检查取消答复是否包含本次目标的标识。跳出循环后，程序仍然执行 \code{wait(node, result, 'result')}。即使取消未获接受，也要查明原任务的结局。
+
+\subsection{双终端实验：同一个目标，三种执行过程}
+
+\paragraph{（1）找到仿真器提供的动作}
+使用 Ubuntu 24.04 和 ROS 2 Jazzy。将配套的 \code{action_lab} 放在 \code{ros2_ws/src} 下。关闭上一节的仿真器，在两个 Bash 终端分别进入工作空间 \code{ros2_ws}，执行以下命令。
+
+\begin{BookPanel}{终端 A、B\quad 核对发行版和通信域}{Bash}
+\begin{lstlisting}[style=bookCommand]
+source /opt/ros/jazzy/setup.bash
+export ROS_DOMAIN_ID=51
+export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+unset ROS_STATIC_PEERS
+echo "$ROS_DISTRO $ROS_DOMAIN_ID"
+\end{lstlisting}
+\end{BookPanel}
+
+两边都显示 \code{jazzy 51} 后，在 A 启动一个仿真器，保持它运行。其余命令都在 B 中执行。
+
+\begin{BookPanel}{终端 A\quad 启动小海龟}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 run turtlesim turtlesim_node
+\end{lstlisting}
+\end{BookPanel}
+
+\begin{BookPanel}{终端 B\quad 查询动作名称和类型}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 action list -t
+\end{lstlisting}
+\end{BookPanel}
+
+\begin{BookPanel}{输出\quad 第一只小海龟提供的转向动作}{终端}
+\begin{lstlisting}[style=bookOutput]
+/turtle1/rotate_absolute [turtlesim/action/RotateAbsolute]
+\end{lstlisting}
+\end{BookPanel}
+
+方括号前是动作名，括号内是类型。把类型填在第一条命令末尾，核对前面读过的三个字段，再构建客户端。
+
+\begin{BookPanel}{终端 B\quad 查看接口并构建功能包}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 interface show turtlesim/action/RotateAbsolute
+colcon build --packages-select action_lab \
+  --cmake-args -DPython3_EXECUTABLE=/usr/bin/python3
+source install/local_setup.bash
+ros2 pkg executables action_lab
+\end{lstlisting}
+\end{BookPanel}
+
+看到 \code{action_lab experiment} 后，先给三轮实验约定同一起点。沿用上一节的定位服务，把小海龟放在 $(5.5,5.5)$，朝向设为零。我们把这条命令写成 Bash 函数，后面每轮只要输入一次函数名。若重新打开 B，需要重新加载环境并定义函数。
+
+\begin{BookPanel}{终端 B\quad 定义返回起点的命令}{Bash}
+\begin{lstlisting}[style=bookCommand]
+start_pose() {
+  ros2 service call /turtle1/teleport_absolute \
+    turtlesim/srv/TeleportAbsolute '{x: 5.5, y: 5.5, theta: 0.0}'
+}
+\end{lstlisting}
+\end{BookPanel}
+
+输入右花括号后按回车，此时只完成了函数定义。每轮都要等上一次程序退出后再定位，避免在转向途中改变小海龟的朝向。
+
+\paragraph{（2）第一轮，让转向自然结束}
+小海龟起初朝右。目标为 $3.0$ rad，约合 $172^\circ$，接近半圈。先看它是否原地转向，再看终端如何报告余量。
+
+\begin{BookPanel}{终端 B\quad 从零朝向开始，等待动作完成}{Bash}
+\begin{lstlisting}[style=bookCommand]
+start_pose
+ros2 run action_lab experiment finish
+\end{lstlisting}
+\end{BookPanel}
+
+\begin{BookPanel}{输出\quad 正常完成时的客户端记录}{终端}
+\begin{lstlisting}[style=bookOutput]
+remaining=3.000
+accepted
+remaining=2.488
+remaining=1.976
+remaining=1.464
+remaining=0.952
+remaining=0.440
+status=SUCCEEDED
+delta=-2.992
+theta=2.992 max_abs_w=0.000
+\end{lstlisting}
+\end{BookPanel}
+
+为什么第一行就有反馈？客户端等待目标答复时，执行器也能处理已经到达的反馈。主程序拿到句柄后才打印 \code{accepted}。两行的显示顺序可能互换，不能用它们推断服务端先执行了哪一步。
+
+最后一次打印的余量还有 $0.440$ rad，怎么就成功了？回调每次都更新余量，但为了便于阅读，只有第一条和相对上次打印值变化至少 $0.5$ rad 的反馈才显示。最终位姿与目标仅相差 $3.000-2.992=0.008$ rad。判断任务结局要看 \code{status}。
+
+\paragraph{为什么差了 $0.008$ rad 也算到位}
+在 Jazzy 版小海龟的转向程序中，服务端先把角度差归一化到 $[-\pi,\pi)$，再判断其绝对值是否小于 $0.02$ rad。本轮从零开始，没有跨过角度边界，直接代入读数即可。
+\[
+  |3.000-2.992|=0.008\ \mathrm{rad}<0.02\ \mathrm{rad} .
+\]
+实际误差约为 $0.46^\circ$，小海龟已经进入允许的误差范围。这里的 $0.02$ rad 由仿真器设定，换用其他动作服务端时，要看它自己的完成条件。
+
+\paragraph{为什么结果带负号}
+看一眼起点和终点。小海龟从朝右转到接近朝左，位姿中的朝向增加了。服务端计算 \code{delta} 时却把起始朝向放在减号前面。本轮到位时，归一化没有改变差值，因而得到
+\[
+  \underbrace{0.000}_{\text{起始朝向}}-
+  \underbrace{2.992}_{\text{当前朝向}}=-2.992\ \mathrm{rad}.
+\]
+负号来自相减的顺序。要画出小海龟最后朝向哪边，应该读位姿中的 \code{theta}。下一轮中途取消时，我们还会发现，给 \code{delta} 换个符号也未必能得到最终朝向。
+
+\paragraph{（3）第二轮，收到指定反馈后请求取消}
+这次要求剩余角度的绝对值首次不超过 $2.0$ rad 时请求取消。从 $0$ rad 转向 $3.0$ rad，预计转过约 $1.0$ rad 就会触发。请先估计小海龟会朝向哪个象限。
+
+\begin{BookPanel}{终端 B\quad 按剩余角度请求取消，随后独立读取位姿}{Bash}
+\begin{lstlisting}[style=bookCommand]
+start_pose
+ros2 run action_lab experiment cancel
+ros2 topic echo /turtle1/pose --once
+\end{lstlisting}
+\end{BookPanel}
+
+\begin{BookPanel}{输出\quad 取消请求、最终答复与程序读取的位姿}{终端}
+\begin{lstlisting}[style=bookOutput]
+remaining=3.000
+accepted
+remaining=2.488
+threshold=1.992
+cancel accepted=True
+status=CANCELED
+delta=-1.008
+theta=1.024 max_abs_w=0.000
+\end{lstlisting}
+\end{BookPanel}
+
+\code{threshold=1.992} 打印的是触发那一刻的实际余量。程序设定的门槛仍为 $2.0$ rad。上一条显示值为 $2.488$ rad，变化量只有 $0.496$ rad，尚未达到普通反馈的打印间隔，取消判断却已经生效。
+
+\begin{example}[取消时又转过了多少]
+利用本轮的触发余量和最终位姿，估算从产生这条反馈到观测到停止，小海龟又转过多少角度？
+\end{example}
+\begin{solution}
+本轮没有跨过角度边界。产生反馈时的朝向约为 $3.000-1.992=1.008$ rad。最后读到 $1.024$ rad，两者相差 $0.016$ rad，约为 $0.92^\circ$。这是一次观测中的角度差，仅凭这两个角度无法确定通信延迟。
+\end{solution}
+
+为什么 \code{delta} 仍是 $-1.008$？沿着仿真器更新朝向的顺序，把第二轮的两次读数连起来看。
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\small,box/.style={draw=structurecolor,fill=structurecolor!4,rounded corners=2pt,minimum height=1.35cm,minimum width=3.9cm,align=center}]
+\node[box] (a) at (0,0) {计算结果并发反馈\\[3pt]朝向 $1.008$ rad};
+\node[box] (b) at (4.9,0) {更新一次朝向\\[3pt]增加 $0.016$ rad};
+\node[box] (c) at (9.8,0) {处理取消，角速度归零\\[3pt]朝向 $1.024$ rad};
+\draw[->,thick,main,>=stealth] (a)--(b);
+\draw[->,thick,main,>=stealth] (b)--(c);
+\end{tikzpicture}
+\caption{本轮实测读数与小海龟仿真更新顺序的对应关系}
+\label{fig:04-05-step}
+\end{figure}
+
+仿真器先更新 \code{delta}、发出反馈，随后才按角速度更新朝向。每步按 $16$ ms 计算，本轮角速度为 $1$ rad/s，一步正好转过 $1\times0.016=0.016$ rad。进入取消分支时，服务端沿用上次算好的结果，把角速度置零。本轮的两个读数恰好相差一步，其他运行中取消请求被处理的时刻可能不同。
+
+再从终端 B 的输出中找出三项证据。\code{cancel accepted=True} 表明取消答复包含本次目标，\code{status=CANCELED} 表明这次任务已取消。最后看 \code{max_abs_w}，它是取得结果后五条位姿中角速度绝对值的最大值，单位为 rad/s。用命令行另读的位姿也给出 \code{theta} 约为 $1.024$，\code{angular_velocity} 为零。
+
+\paragraph{（4）第三轮，给转向限定等待时间}
+如果反馈暂时没有更新，按角度取消的条件可能一直不满足。第三轮把客户端的执行等待时限从 8 秒缩短到 0.5 秒。即使还有反馈到达，也按时间提出取消。
+
+\begin{BookPanel}{终端 B\quad 观察时间条件触发的取消}{Bash}
+\begin{lstlisting}[style=bookCommand]
+start_pose
+ros2 run action_lab experiment timeout
+ros2 topic echo /turtle1/pose --once
+\end{lstlisting}
+\end{BookPanel}
+
+\begin{BookPanel}{输出\quad 从触发时限开始的记录}{终端}
+\begin{lstlisting}[style=bookOutput]
+deadline
+cancel accepted=True
+status=CANCELED
+delta=-0.512
+theta=0.528 max_abs_w=0.000
+\end{lstlisting}
+\end{BookPanel}
+
+这里的 \code{deadline} 是程序打印的计时提示。它与第 4.2 节中用于约束消息更新间隔的服务质量策略不同。客户端到时后主动发起取消，服务端最后报告的终态仍为 \code{CANCELED}。
+
+按 $1$ rad/s 匀速转动 $0.5$ s，估计能转过 $0.5$ rad。实测停在 $0.528$ rad，约为 $30.25^\circ$。计时从客户端拿到目标句柄后开始，循环要等执行器返回才检查时限，服务端还要处理取消请求。因此不能把 $0.5$ s 当成精确停转时刻。
+
+\begin{BookPanel}{输出\quad 第三轮另从位姿话题读取的一条消息}{终端}
+\begin{lstlisting}[style=bookOutput]
+x: 5.5
+y: 5.5
+theta: 0.527999997138977
+linear_velocity: 0.0
+angular_velocity: 0.0
+---
+\end{lstlisting}
+\end{BookPanel}
+
+将朝向保留三位小数，得到 $0.528$ rad，与客户端打印的值一致。位置仍为 $(5.5,5.5)$，两项速度都为零。若终端提示 \code{invalid choice: 'eco'}，检查子命令 \code{echo} 的拼写，补上字母 h 后重新读一次位姿即可，无须重跑动作。
+
+\subsection{从三次停转记录判断任务怎样结束}
+
+\begin{table}[H]
+\centering
+\caption{起始朝向均为零、目标均为 $3.0$ rad 时的三轮实测记录}
+\label{tab:04-05-data}
+\small
+\begin{tabularx}{\linewidth}{L{.18\linewidth}YL{.17\linewidth}L{.17\linewidth}L{.18\linewidth}}
+\toprule
+运行方式 & 触发条件 & 终态 & \code{delta}（rad） & 朝向（rad）\\
+\midrule
+\code{finish} & 误差小于 $0.02$ rad & \code{SUCCEEDED} & $-2.992$ & $2.992$\\
+\code{cancel} & 余量绝对值不超过 $2.0$ rad & \code{CANCELED} & $-1.008$ & $1.024$\\
+\code{timeout} & 执行计时达到 $0.5$ s & \code{CANCELED} & $-0.512$ & $0.528$\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+三轮的 \code{max_abs_w} 都显示为 $0.000$。若只看角速度，三轮都停下来了。再读终态，才知道只有第一轮到达目标。余下两轮又该怎样区分？
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\small,>=stealth]
+\foreach \x/\ang/\mode/\val in {0/171.43/正常完成/2.992,4.9/58.67/按余量取消/1.024,9.8/30.25/按时间取消/0.528}{
+\begin{scope}[shift={(\x,0)}]
+\draw[structurecolor!45] (0,0) circle(1.47);
+\draw[->,gray,dashed] (0,0)--(1.72,0);
+\draw[->,main,very thick] (0,0)--(\ang:1.43);
+\draw[->,structurecolor] (.76,0) arc (0:\ang:.76);
+\fill[structurecolor] (0,0) circle (1.4pt);
+\node at (0,-1.88) {\mode};
+\node at (0,-2.42) {$\val$ rad};
+\end{scope}}
+\end{tikzpicture}
+\caption{根据三轮位姿读数绘制的最终朝向，虚线表示共同的起始方向}
+\label{fig:04-05-heading}
+\end{figure}
+
+图~\ref{fig:04-05-heading} 中，后两次的终态相同，停下来的方向却不同。只看到 \code{CANCELED} 无法判断是哪条条件触发了取消，还要看前面打印的是 \code{threshold} 还是 \code{deadline}。记录结果后，在 A 按 \code{Ctrl+C} 关闭仿真器。
+
+\subsection{没有等到答复，下一步查什么}
+
+程序最多等待 6 秒发现动作服务端。发送目标、请求取消和最后读取结果时，每次调用辅助函数 \code{wait} 各有 3 秒的等待时间。它们与执行阶段的计时分别计算。
+
+若刚执行过 \code{/reset}，客户端却报告动作服务端不可用，先在 B 查询动作列表。复位会重新创建小海龟。本实验只需要把朝向调回零，使用 \code{start_pose} 就够了。若动作名已经出现，再用 \code{ros2 action info /turtle1/rotate_absolute} 核对服务端数量。
+
+\begin{troubleshoottable}{沿着调用顺序定位等待超时的环节}{tab:04-05-check}
+\code{action server}\newline\code{unavailable} & 在等待期内没有发现动作服务端 & \code{ros2 action list -t} & 核对仿真窗口、动作名称和通信域\\
+\code{goal timeout} & 未按时得到目标答复 & \code{ros2 node list} & 查看 A 的日志，先确认是否已在转动\\
+\code{cancel timeout}\newline\code{result timeout} & 取消答复或最终结果未按时返回 & \code{ros2 topic echo}\newline\code{/turtle1/pose}\newline\code{--once} & 连续核对朝向与角速度，保留原任务日志\\
+\code{pose timeout} & 取得结果后未收齐五条位姿 & \code{ros2 topic hz /turtle1/pose} & 检查位姿是否连续发布\\
+\end{troubleshoottable}
+\FloatBarrier
+
+查不到结果时，直接再发一个相同目标会引入第二次任务。先查原任务和当前运动状态，再决定下一步。即使五条角速度都为零，也只说明观测期间小海龟静止，不能用它补写缺失的终态。
+
+\paragraph{思考}
+把第二轮的门槛从 $2.0$ rad 改成 $2.5$ rad，小海龟会更早还是更晚收到取消请求？如果希望每轮实验都能改变这个数，又不想反复修改源码，能否把它设为节点参数？
+\endgroup

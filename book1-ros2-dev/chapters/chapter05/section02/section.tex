@@ -1,0 +1,358 @@
+﻿\begingroup
+\sloppy
+% 5.2 tf2 静态/动态坐标变换广播与监听
+
+\section{tf2 静态/动态坐标变换广播与监听}
+\label{sec:05-02}
+
+5.1 节用旋转矩阵与齐次变换回答了“位姿怎样表示”，也约定了 Joule 0 工作装置的坐标系、原点与关节角正方向。但这些定义要变成可以运行的系统，还需要一条运行时的发布—缓冲—查询机制：谁在什么时候广播 \texttt{base\_link} 到 \texttt{turret\_link} 的关系？监听节点怎样同时得到 \texttt{world} 到 \texttt{base\_link} 的固定安装关系，并把它们合成起来？\textbf{tf2} 把这些关系组织成一棵带时间戳的变换树，本节先用“世界—底盘—转台”这条最小链掌握静态/动态广播与监听；5.4 节再由 \texttt{robot\_state\_publisher} 依据 URDF 自动完成整条工作装置链。
+
+\subsection{tf2 的变换树与变换消息}
+\label{sec:05-02-tf2-tree}
+
+tf2 把每个坐标系看作树上的一个结点，把“父坐标系到子坐标系的位姿”看作一条边。一个变换广播者只负责发布一条或几条边；监听者把收到的边放进缓冲区，再向 tf2 查询任意两个已连通坐标系之间的变换。每个子坐标系只能有一个父坐标系，整张图必须无环；若两个广播者同时给同一个子坐标系声明了不同的父，或者形成闭环，查询结果就取决于消息到达顺序，这不是可以靠“后发的一条覆盖前一条”来修补的配置问题。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.66\linewidth]{chapters/chapter05/images/ch05_s02_tf_tree.png}
+  \caption{运行第 5.2 节的静态广播节点、动态广播节点与 \texttt{joint\_states} 源后，用 \texttt{ros2 run tf2\_tools view\_frames} 实际生成的 TF 树。\texttt{world}$\to$\texttt{base\_link} 是静态边，\texttt{base\_link}$\to$\texttt{turret\_link} 是动态边；图内的平均速率与缓冲长度是 \texttt{view\_frames} 对本次运行的统计。本图只包含本节实际启动的三个坐标系，5.4 节把 URDF 交给 \texttt{robot\_state\_publisher} 后，其余连杆会作为这条链的后续节点出现}
+  \label{fig:05-02-tf2-turret-tree}
+\end{figure}
+
+边上的数据用 \texttt{geometry\_msgs/msg/TransformStamped} 传递。它由“头部”和“几何部分”组成：
+
+\begin{definition}{带时间戳的坐标变换}{05-02-stamped-transform}
+一条从父坐标系 $P$ 到子坐标系 $C$ 的变换消息中，
+\texttt{header.frame\_id} 写父坐标系 $P$，\texttt{child\_frame\_id} 写子坐标系 $C$；\texttt{transform.translation} 给出子原点在父系中的位置 ${}^P\mathbf p_C$，\texttt{transform.rotation} 给出子系相对父系的姿态 ${}^P_C\mathbf R$（单位四元数形式）。\texttt{header.stamp} 记录这一个关系对应的时刻。换言之，一条变换消息描述的是
+\[
+  {}^P_C\mathbf T=
+  \begin{bmatrix}
+    {}^P_C\mathbf R & {}^P\mathbf p_C\\
+    \mathbf 0^{\top} & 1
+  \end{bmatrix},
+\]
+其中 $P=\texttt{header.frame\_id}$、$C=\texttt{child\_frame\_id}$。
+\end{definition}
+
+这里的方向常被读反。要查询 \texttt{turret\_link} 在 \texttt{base\_link} 中的位姿，查询的是边
+$\texttt{base\_link}\to\texttt{turret\_link}$，也就是消息里把 \texttt{base\_link} 写在 \texttt{header.frame\_id}、把 \texttt{turret\_link} 写在 \texttt{child\_frame\_id}。若把父子写反，数据就变成了反向变换，位置和转角都可能不同。
+
+tf2 用两个话题承载这些消息，分别对应两类广播器：
+
+\begin{table}[htbp]
+  \centering
+  \caption{tf2 的两类变换广播}
+  \label{tab:05-02-tf2-broadcasters}
+  \small
+  \begin{tabularx}{\linewidth}{L{0.15\linewidth}L{0.14\linewidth}Y Y}
+    \toprule
+    类型 & 话题 & 发布时机 & 典型用途 \\
+    \midrule
+    动态广播 & \texttt{/tf} & 位姿变化时或周期发布，每条消息带时间戳 & 随关节转动的连杆、移动的底盘、动态障碍物 \\
+    静态广播 & \texttt{/tf\_static} & 启动时发布一次；持久化保存，晚到的监听者也能收到 & \texttt{world}$\to$\texttt{base\_link}、相机/雷达相对底盘的固定安装偏移 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+变换消息中的 \texttt{rotation} 按 \texttt{(x,y,z,w)} 排列，且应归一化；坐标系名字通常直接用 \texttt{base\_link} 这样的标识，不带前导斜杠，也不能包含空格或斜杠。\texttt{stamp} 也不是装饰：监听者可以查“现在最新的变换”，也可以查某个历史时刻的变换；广播时用错时间戳，是后面出现查询失败或可视化迟滞的常见原因。
+
+\paragraph{查询的语序}
+用 tf2 的缓冲区查询变换时，函数签名是
+\texttt{lookup\_transform(target\_frame, source\_frame, time)}，返回把 \texttt{source\_frame} 中的坐标变换到 \texttt{target\_frame} 的变换，也就是“\texttt{source} 在 \texttt{target} 中的位姿”。例如
+\[
+  \texttt{buffer.lookup\_transform("base\_link",\ "turret\_link",\ Time())}
+\]
+返回 $\texttt{turret\_link}$ 在 $\texttt{base\_link}$ 中的 ${}^{\mathrm{base}}_{\mathrm{turret}}\mathbf T$。第三个参数用 \texttt{rclpy.time.Time()}（时间零）表示“查询缓冲区里最新可用的变换”；若要按传感器消息的采样时刻查询，就传入该消息的 \texttt{header.stamp}。
+
+\begin{note}
+命令行工具 \texttt{tf2\_echo} 的参数次序是“源在前、目标在后”。\texttt{ros2 run tf2\_ros tf2\_echo turret\_link base\_link} 显示的是 \texttt{turret\_link} 相对 \texttt{base\_link} 的位姿；在代码中等价的调用却是 \texttt{lookup\_transform("base\_link", "turret\_link", ...)}。一个把参数顺序记反的办法是：\texttt{tf2\_echo} 按“被看的对象、参照物”念；\texttt{lookup\_transform} 按“参照物、被看的对象”念。二者的同一个变换是同一个 ${}^{target}_{source}\mathbf T$，只是参数位置相反。
+\end{note}
+
+\subsection{静态广播：把固定的安装关系发一次}
+
+先看 \texttt{world}$\to$\texttt{base\_link}。本章把底盘视为固定，因此这是一条\textbf{静态边}：它的平移和旋转不随时间变化。下面这个节点只在启动时构造一条消息并发给 \texttt{StaticTransformBroadcaster}；为了简化，先令二者原点重合、姿态相同，即单位变换。
+
+
+\begin{BookPanel}{Python\quad 静态广播节点}{static\_world\_frame.py}
+\begin{lstlisting}[style=bookSource]
+import rclpy
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
+
+from geometry_msgs.msg import TransformStamped
+from tf2_ros.static_transform_broadcaster import StaticTransformBroadcaster
+
+
+class StaticWorldFrame(Node):
+    """向 /tf_static 发布 world -> base_link 的固定关系。"""
+
+    def __init__(self) -> None:
+        super().__init__("joule0_static_world_frame")
+        self._broadcaster = StaticTransformBroadcaster(self)
+
+        t = TransformStamped()
+        t.header.stamp = self.get_clock().now().to_msg()
+        t.header.frame_id = "world"
+        t.child_frame_id = "base_link"
+        t.transform.translation.x = 0.0
+        t.transform.translation.y = 0.0
+        t.transform.translation.z = 0.0
+        t.transform.rotation.x = 0.0
+        t.transform.rotation.y = 0.0
+        t.transform.rotation.z = 0.0
+        t.transform.rotation.w = 1.0
+        self._broadcaster.sendTransform(t)
+        self.get_logger().info("静态变换已发布：world -> base_link")
+
+
+def main(args=None) -> None:
+    try:
+        with rclpy.init(args=args):
+            rclpy.spin(StaticWorldFrame())
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+
+
+if __name__ == "__main__":
+    main()
+\end{lstlisting}
+\end{BookPanel}
+
+静态广播器的关键点是“只发一次也有用”：\texttt{/tf\_static} 使用持久化（transient local）的 QoS，广播者在线时，后启动的监听者也会收到这条消息。因此本节点在构造时调用一次 \texttt{sendTransform()} 就够了，不需要定时器，也不应该把同一固定边按 5 Hz 反复广播。若实验台的 \texttt{world} 原点与底盘中心存在平移或转角，把 \texttt{translation} 或 \texttt{rotation} 改成实际值即可；例如安装高度为 $0.35\,\mathrm m$ 时，令 \texttt{translation.z = 0.35}。还要记住：静态的是关系，不是进程。节点退出后，它发布的静态边也随之消失。
+
+不写节点也可以临时发布同样的静态边，命令行工具会自动生成相应的节点：
+
+\begin{BookPanel}{终端 A\quad 临时发布静态变换}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 run tf2_ros static_transform_publisher --x 0 --y 0 --z 0 \
+  --yaw 0 --pitch 0 --roll 0 --frame-id world --child-frame-id base_link
+\end{lstlisting}
+\end{BookPanel}
+
+命令行中的 \texttt{--roll/--pitch/--yaw} 单位是弧度，也可以用 \texttt{--qx/--qy/--qz/--qw} 直接指定四元数。\texttt{--frame-id} 与 \texttt{--child-frame-id} 是必填的，其余省略时取恒等平移和旋转。同一对父子不要既用命令行工具又用自写节点同时发布，否则会出现两个作者。
+
+\subsection{动态广播：转动台的位姿随关节角更新}
+
+转台相对底盘绕 $+z$ 轴转动，转角来自 3.2 节监测节点发布的 \texttt{sensor\_msgs/msg/JointState}。我们写一个订阅者：每收到一条关节状态，按名字找到 \texttt{turret} 的分量，再广播 \texttt{base\_link}$\to$\texttt{turret\_link} 的新变换。纯绕 $z$ 轴旋转 $\psi$ 的四元数按 ROS 的字段顺序是
+\[
+  (x,y,z,w)=\bigl(0,\,0,\,\sin\tfrac{\psi}{2},\,\cos\tfrac{\psi}{2}\bigr).
+\]
+代入监听侧的约定：若 $\psi$ 为正，$q_z>0$、$q_w>0$；小角度时 $q_z$ 近似为 $\psi/2$，所以从四元数反算偏航角可以用 $\psi=2\operatorname{atan2}(q_z,q_w)$（仅对本例的纯偏航有效）。
+
+
+\begin{BookPanel}{Python\quad 转台动态广播节点}{turret\_tf\_broadcaster.py}
+\begin{lstlisting}[style=bookSource]
+import math
+
+import rclpy
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
+
+from geometry_msgs.msg import TransformStamped
+from sensor_msgs.msg import JointState
+from tf2_ros import TransformBroadcaster
+
+
+class TurretTfBroadcaster(Node):
+    """订阅 joint_states，发布 base_link -> turret_link 的动态变换。"""
+
+    def __init__(self) -> None:
+        super().__init__("turret_tf_broadcaster")
+        self._tf = TransformBroadcaster(self)
+        self._subscription = self.create_subscription(
+            JointState, "joint_states", self._on_joint_state, 10
+        )
+        self.get_logger().info("等待 joint_states：base_link -> turret_link")
+
+    def _on_joint_state(self, msg: JointState) -> None:
+        if len(msg.name) != len(msg.position):
+            self.get_logger().warning(
+                "JointState 的 name 与 position 长度不一致",
+                throttle_duration_sec=1.0,
+            )
+            return
+        try:
+            index = list(msg.name).index("turret")
+        except ValueError:
+            self.get_logger().warning(
+                "joint_states 缺少 turret，跳过本帧",
+                throttle_duration_sec=1.0,
+            )
+            return
+
+        yaw = float(msg.position[index])
+        t = TransformStamped()
+        t.header.stamp = msg.header.stamp
+        t.header.frame_id = "base_link"
+        t.child_frame_id = "turret_link"
+        t.transform.rotation.x = 0.0
+        t.transform.rotation.y = 0.0
+        t.transform.rotation.z = math.sin(0.5 * yaw)
+        t.transform.rotation.w = math.cos(0.5 * yaw)
+        self._tf.sendTransform(t)
+
+
+def main(args=None) -> None:
+    try:
+        with rclpy.init(args=args):
+            rclpy.spin(TurretTfBroadcaster())
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+
+
+if __name__ == "__main__":
+    main()
+\end{lstlisting}
+\end{BookPanel}
+
+这段代码有几个值得留意的选择。第一，按\textbf{关节名}查找下标，而不是假设 \texttt{turret} 一定在数组的第 0 位；关节名与位置数组的一一对应关系是 3.2 节已经约定的接口契约。第二，\texttt{header.stamp} 直接使用关节状态消息的时间戳，而不是在处理回调时另取当前时间；这样 TF 所描述的姿态与它依据的测量是同一时刻的。第三，绕 $z$ 轴的平移为零、姿态用半角公式，其余四元数分量显式置零。第四，这里只广播 \texttt{turret\_link} 一条边；\texttt{boom\_link}、\texttt{arm\_link} 等还要考虑 5.1 节的零位偏置和坐标轴约定，5.4 节会交给 \texttt{robot\_state\_publisher} 按 URDF 统一计算，而不是在本节点里手写四个半角公式。
+
+\subsection{监听：\texttt{Buffer}、\texttt{TransformListener} 与超时异常}
+
+监听端由两个对象配合：\texttt{tf2\_ros.buffer.Buffer} 保存收到的变换（默认缓存约 10 秒），\texttt{tf2\_ros.transform\_listener.TransformListener} 订阅 \texttt{/tf} 与 \texttt{/tf\_static}，把新消息写进缓冲区。查询时调用 \texttt{buffer.lookup\_transform(...)}。下面的节点以 2 Hz 查询 \texttt{world}$\to$\texttt{turret\_link}，既用到静态边，也用到动态边，因此考察的是整棵树。
+
+
+\begin{BookPanel}{Python\quad TF 监听节点}{tf\_listener.py}
+\begin{lstlisting}[style=bookSource]
+import math
+
+import rclpy
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
+from rclpy.time import Time
+
+from tf2_ros import TransformException
+from tf2_ros.buffer import Buffer
+from tf2_ros.transform_listener import TransformListener
+
+
+class Joule0TfListener(Node):
+    """周期性查询 target_frame <- source_frame 的最新变换。"""
+
+    def __init__(self) -> None:
+        super().__init__("joule0_tf_listener")
+        self.declare_parameter("target_frame", "world")
+        self.declare_parameter("source_frame", "turret_link")
+        self._target = str(self.get_parameter("target_frame").value)
+        self._source = str(self.get_parameter("source_frame").value)
+        self._buffer = Buffer()
+        self._listener = TransformListener(self._buffer, self)
+        self._timer = self.create_timer(0.5, self._on_timer)
+
+    def _on_timer(self) -> None:
+        try:
+            t = self._buffer.lookup_transform(
+                self._target, self._source, Time()
+            )
+        except TransformException as exc:
+            self.get_logger().warning(
+                f"无法查询 {self._target} <- {self._source}：{exc}",
+                throttle_duration_sec=1.0,
+            )
+            return
+
+        trans = t.transform.translation
+        rot = t.transform.rotation
+        yaw = 2.0 * math.atan2(rot.z, rot.w)  # 仅适用于本例的纯偏航
+        self.get_logger().info(
+            f"{self._source} 在 {self._target} 中："
+            f"x={trans.x:.3f}, y={trans.y:.3f}, z={trans.z:.3f}, "
+            f"yaw={math.degrees(yaw):.1f}°"
+        )
+
+
+def main(args=None) -> None:
+    try:
+        with rclpy.init(args=args):
+            rclpy.spin(Joule0TfListener())
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+
+
+if __name__ == "__main__":
+    main()
+\end{lstlisting}
+\end{BookPanel}
+
+监听节点最常见的写法错误是没有捕获 \texttt{TransformException}。节点刚启动时，广播者可能还没运行，或者两条边尚未同时到达，此时查询必然失败；捕获异常、写一条限频警告并等下一次定时器重试即可，绝不能让一个“暂时还没有变换”变成进程崩溃。主要失败原因有三类：请求的 frame 从未出现；两个 frame 各自存在但没有连通的路径（例如只发布了 \texttt{base\_link}$\to$\texttt{turret\_link}，却想查询与它无关的另一个 branch）；请求的时间超出了缓冲区（太旧，或落在最新数据之后）。查询历史时刻时，把第三个参数换成消息的 \texttt{header.stamp}；不确定时先使用 \texttt{Time()} 查最新值。
+
+\begin{remark}
+\texttt{lookup\_transform()} 的 \texttt{timeout} 参数可以让调用等待新变换到达；但本章的监听写在单线程执行器的定时器回调里，如果在同一线程里阻塞等待，新的 \texttt{/tf} 消息可能也无法被处理（参见 3.5 节）。因此示例使用非阻塞的最新值查询，下一次定时器再试。若确实要等待，应结合执行器、回调组与超时的取舍，或把查询放到具有独立调度的地方。另有一个常被忽略的点：广播动态变换时若没有填 \texttt{header.stamp}（保持零），查询“最新”可能拿不到预期结果，务必从被描述的数据带上时间戳。
+\end{remark}
+
+\subsection{联调：三节点 + 一条 TF 链}
+
+把三个新节点放入一个教学功能包 \texttt{joule0\_tf2} 中。\texttt{package.xml} 要声明运行时依赖；\texttt{setup.py} 的入口点要覆盖三个可执行程序：
+
+\begin{BookPanel}{XML\quad package.xml 运行时依赖（节选）}{package.xml}
+\begin{lstlisting}[style=bookSource,language=XML]
+<exec_depend>rclpy</exec_depend>
+<exec_depend>geometry_msgs</exec_depend>
+<exec_depend>sensor_msgs</exec_depend>
+<exec_depend>tf2_ros</exec_depend>
+<exec_depend>tf2_ros_py</exec_depend>
+\end{lstlisting}
+\end{BookPanel}
+
+\begin{BookPanel}{Python\quad setup.py 可执行入口（节选）}{setup.py}
+\begin{lstlisting}[style=bookSource]
+entry_points={
+    "console_scripts": [
+        "static_world = joule0_tf2.static_world_frame:main",
+        "turret_broadcaster = joule0_tf2.turret_tf_broadcaster:main",
+        "tf_listener = joule0_tf2.tf_listener:main",
+    ],
+},
+\end{lstlisting}
+\end{BookPanel}
+
+编译并打开三个终端（另加一个终端运行 3.2 节的监测节点）：
+
+\begin{BookPanel}{终端 A--D\quad 联调三个节点}{Bash}
+\begin{lstlisting}[style=bookCommand]
+colcon build --packages-select joule0_tf2 --symlink-install
+source install/setup.bash
+
+# 终端 A：先有 /joint_states（3.2 节的节点）
+ros2 run joule0_monitor state_monitor
+# 终端 B：world -> base_link，静态
+ros2 run joule0_tf2 static_world
+# 终端 C：base_link -> turret_link，随关节角更新
+ros2 run joule0_tf2 turret_broadcaster
+# 终端 D：查询 world -> turret_link，打印位姿
+ros2 run joule0_tf2 tf_listener
+\end{lstlisting}
+\end{BookPanel}
+
+终端 B 的节点只需启动一次；终端 C 只有在收到 \texttt{/joint\_states} 后才会发出动态边。终端 D 的日志应形如
+\texttt{turret\_link 在 world 中：x=0.000, y=0.000, z=0.000, yaw=...}；由于 3.2 节的模拟源让 \texttt{turret} 在 $\pm 0.05\,\mathrm{rad}$ 范围内缓慢摆动，可见 yaw 约在 $\pm 2.9^\circ$ 之间变化。也可以直接用命令行检查：
+
+\begin{table}[htbp]
+  \centering
+  \caption{tf2 验证命令与预期结果}
+  \label{tab:05-02-tf2-commands}
+  \small
+  \begin{tabularx}{\linewidth}{L{0.18\linewidth}Y Y}
+    \toprule
+    检查项 & 命令 & 预期 \\
+    \midrule
+    TF 话题 & \texttt{ros2 topic list -t} & 出现 \texttt{/tf}、\texttt{/tf\_static}，类型为 \texttt{tf2\_msgs/msg/TFMessage} \\
+    静态边 & \texttt{ros2 run tf2\_ros tf2\_echo base\_link world} & 平移全零，四元数为 $(0,0,0,1)$ \\
+    转台位姿 & \texttt{ros2 run tf2\_ros tf2\_echo turret\_link base\_link} & 平移为零；$q_z=\sin(\psi/2)$、$q_w=\cos(\psi/2)$ 随关节角变化 \\
+    组合查询 & \texttt{ros2 run tf2\_ros tf2\_echo turret\_link world} & 与上项一致（本例 \texttt{world} 与 \texttt{base\_link} 重合） \\
+    TF 树 & \texttt{ros2 run tf2\_tools view\_frames} & 生成 \texttt{frames.pdf} 树图（见图~\ref{fig:05-02-tf2-turret-tree}） \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\paragraph{排障要点}
+“查不到 transform”先分三层查。第一层是数据源：\texttt{ros2 topic hz /joint\_states} 是否有数据？监测节点是否在同一个 \texttt{ROS\_DOMAIN\_ID} 与网络下（2.3 节）？第二层是广播：\texttt{/tf} 是否在发？frame 名是否与查询一致，拼写、大小写、下划线都要相同。第三层是时间与拓扑：是否把 \texttt{tf2\_echo} 的源/目标或 \texttt{lookup\_transform} 的 target/source 写反？查询时刻是否落在缓冲区之外？是否漏了 \texttt{world}$\to$\texttt{base\_link} 这条静态边，导致两个框虽然存在、却不连通？
+
+还要避免把“频率越高越及时”当成原则：静态关系只在启动时发一次并靠持久化保存；动态关系由状态消息触发，时间戳随之更新。对任意一个子坐标系，只应由一个作者发布它的父边。本章的树是 \texttt{world}$\to$\texttt{base\_link}$\to$\texttt{turret\_link}；5.4 节会把后半段扩展为 \texttt{turret\_link}$\to$\texttt{boom\_link}$\to$\texttt{arm\_link}$\to$\texttt{bucket\_link}$\to$\texttt{ee\_site}，并用 \texttt{robot\_state\_publisher} 取代本节的手写动态广播。那时 TF 树会真正成为第 5.1 节那张多连杆约定的“运行版本”。
+
+
+\paragraph{延伸阅读}
+ROS 2 Documentation: Lyrical. \textit{Writing a static broadcaster (Python)}、\textit{Writing a broadcaster (Python)}、\textit{Writing a listener (Python)}、\textit{Introducing tf2}；\texttt{tf2\_ros} 包中 \texttt{static\_transform\_publisher}、\texttt{tf2\_echo} 与 \texttt{tf2\_tools view\_frames} 的官方说明。
+
+\endgroup
+

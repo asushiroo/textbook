@@ -1,0 +1,14 @@
+\chapter{机器人建模、坐标变换与可视化}\label{ch:05}
+
+\begin{scenariobox}[矿山与工程场景导入：四个关节角怎样变成三维姿态]
+前四章里，Joule~0 的状态和指令还是“数值”：某个话题上的四个关节角、一个限幅后的目标值。要让这些数字在三维空间中表示机械臂的位置，让仿真、真机和 RViz2 对同一个姿态有一致理解，必须先回答三个问题：\textbf{相对于哪个坐标系}、\textbf{原点在哪里}、\textbf{哪个方向为正}。本章从空间位姿和多连杆坐标系约定出发，逐步建立 tf2 坐标变换、URDF/Xacro 模型、关节状态发布与 RViz2 可视化链路。
+\end{scenariobox}
+
+\begin{introduction}[本章学习目标（4 课内学时）]
+  \item 能用位置、旋转矩阵、齐次变换和四元数描述空间位姿，并完成旋转链式合成。
+  \item 能说明 Joule~0 的 world、base\_link、转台与工作装置连杆坐标系约定，区分几何角与语义角零位偏置。
+  \item 能用 tf2\_ros 广播、监听静态和动态坐标变换，并排查时间戳、父子方向与 TF 树连通性问题。
+  \item 能按 URDF/Xacro 规范描述 Joule~0 主运动链，用 \code{check_urdf} 检查模型，并联动状态发布器与 RViz2 完成可视化。
+\end{introduction}
+
+\AutoLoadSections{05}

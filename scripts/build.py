@@ -121,7 +121,7 @@ def get_pdf_pages(pdf_path: Path) -> Optional[int]:
     pdfinfo = shutil.which("pdfinfo")
     if not pdfinfo or not pdf_path.is_file():
         return None
-    proc = subprocess.run([pdfinfo, str(pdf_path)], capture_output=True, text=True)
+    proc = subprocess.run([pdfinfo, str(pdf_path)], capture_output=True, text=True, encoding="utf-8", errors="replace")
     if proc.returncode != 0:
         return None
     match = re.search(r"^Pages:\s*(\d+)", proc.stdout, re.MULTILINE)
@@ -183,7 +183,7 @@ def run_xelatex(
     ]
 
     for i in range(1, passes + 1):
-        proc = subprocess.run(cmd, cwd=book_dir, env=env, capture_output=True, text=True)
+        proc = subprocess.run(cmd, cwd=book_dir, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if proc.returncode != 0:
             log_file = build_dir / f"{jobname}.log"
             print(f"[FAIL] {book_dir.name}/{jobname} (pass {i}/{passes}) 编译失败！", file=sys.stderr)

@@ -1,0 +1,384 @@
+\section{生命周期节点状态机托管}
+\label{sec:03-06}
+
+3.2 节的状态监测节点启动后立即开始发布，这是合理的：它只读数据，不驱动设备。但把同样的模板照搬到“单关节指令发布节点”，就会暴露出问题：进程刚一启动，参数还没有检查，限位还没有确认，下游控制端也未必准备好，发布者却已经能够发目标角；启动失败后，设备端还可能保留着上一次的目标。启动脚本也只能看到“节点在线”，无法知道它是“尚未配置”还是“正在输出”。
+
+生命周期节点把启动拆成标准步骤。节点刚启动时处于 \code{unconfigured}，什么也不输出；收到外部请求后才 \code{configure}（检查参数、创建资源），再 \code{activate}（使能输出）。停止时先 \code{deactivate}（失能），再 \code{cleanup}（释放资源）。这样，“进程在运行”与“正在发指令”被明确地区分开来。
+
+\subsubsection*{本节目标}
+
+\begin{enumerate}
+  \item 能说明生命周期节点要解决的问题，区分“节点已启动”“已配置”“正在输出”三种不同含义。
+  \item 能依据状态机读懂四个主状态、五类公开转换及各回调的返回值语义。
+  \item 能用 \code{rclpy.lifecycle.LifecycleNode} 实现一个由状态机托管的 Joule~0 单关节指令发布节点。
+  \item 能用 \code{ros2 lifecycle} 命令行驱动节点完成配置、使能、失能、清理与关闭，并说明生命周期与安全急停的边界。
+\end{enumerate}
+
+\subsection{从普通节点到受管节点}
+\label{sec:03-06-managed}
+
+普通的 \code{Node} 子类在构造函数里创建发布者、订阅者和定时器；只要执行器在自旋，这些对象就可能工作。它的启动顺序由程序自己保证，外部系统无法查询“准备到了哪一步”。
+
+生命周期节点（也叫受管节点，managed node）在普通节点之上增加了一个\textbf{有限状态机}，通过标准服务和转换事件对外可见。它仍然是 \code{Node}：话题、参数、定时器、订阅等 API 照常使用；区别在于，开发者把“做什么”放进转换回调，把“何时能做”交给状态机。
+
+理解“托管”要注意两点。
+
+\begin{enumerate}
+  \item \textbf{转换由外部发起。} \code{ros2 lifecycle set}、Launch 编排或管理节点调用状态变更服务，节点本身不会因为“以为准备好了”就自动变成 \code{active}。
+  \item \textbf{是否接受由节点回调决定。} 回调返回 \code{SUCCESS}、\code{FAILURE} 或 \code{ERROR}；状态机据此进入下一状态或退回、进入错误处理。生命周期节点不是自动诊断或自动恢复系统，它只是把受控的启动、失能和清理过程标准化。
+\end{enumerate}
+
+本项目并不要求所有节点都改成生命周期节点。3.2 节的状态监测节点保持普通 \code{Node} 即可；\textbf{单关节指令发布节点}关系设备输出，更适合用生命周期管理。第 6.1 节的 Launch 编排将利用本节的状态，把“先配置、再使能”写成可重复的启动流程。
+
+\subsection{状态机：四个主状态与五类公开转换}
+\label{sec:03-06-fsm}
+
+生命周期节点有四个\textbf{主状态}（steady states，可长期停留），以及若干只持续很短的\textbf{转换状态}。
+
+\begin{table}[H]
+  \centering
+  \small
+  \caption{生命周期节点的四个主状态}
+  \label{tab:03-06-states}
+  \begin{tabularx}{\linewidth}{L{0.18\linewidth}L{0.30\linewidth}Y}
+    \toprule
+    主状态 & 含义 & 本节节点的行为 \\
+    \midrule
+    \code{unconfigured} & 已实例化，尚未配置资源 & 没有发布者、没有定时器，只响应生命周期与参数服务 \\
+    \code{inactive} & 资源已配置，但不产生输出 & 发布者和定时器存在，生命周期发布者未使能 \\
+    \code{active} & 正常运行 & 定时器周期发布关节目标角 \\
+    \code{finalized} & 已完成关闭 & 已释放资源，不能再通过公开转换离开此状态 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+在转换进行期间，节点会短暂经过 \code{configuring}、\code{activating}、\code{deactivating}、\code{cleaningup}、\code{shuttingdown} 和 \code{errorprocessing} 这些\textbf{转换状态}。它们不是可以长期停留的工作状态：回调执行期间用 \code{ros2 lifecycle get} 可能正好看到转换状态，回调返回后才进入下一个主状态。
+
+公开的合法路径可以概括为图~\ref{fig:03-06-lifecycle}。
+
+\begin{figure}[htbp]
+  \centering
+  \begin{tikzpicture}[
+    node distance=14mm and 22mm,
+    state/.style={block, minimum width=30mm, minimum height=10mm},
+    trans/.style={-{Stealth[length=2.4mm]}, line width=0.7pt, draw=structurecolor},
+    alabel/.style={font=\small, inner sep=2pt}
+  ]
+    \node[state] (unconf) {\code{unconfigured}};
+    \node[state, right=of unconf] (inactive) {\code{inactive}};
+    \node[state, right=of inactive] (active) {\code{active}};
+    \node[state, below=27mm of inactive] (final) {\code{finalized}};
+
+    \draw[trans] (unconf) -- node[above, alabel] {\code{configure}} (inactive);
+    \draw[trans] (inactive) -- node[above, alabel] {\code{activate}} (active);
+    \draw[trans] (active.south) to[bend left=24] node[below, alabel] {\code{deactivate}} (inactive.south);
+    \draw[trans] (inactive.south) to[bend left=24] node[below, alabel] {\code{cleanup}} (unconf.south);
+
+    \draw[trans] (unconf.south) .. controls +(0,-2.2) and +(-2.2,0) ..
+      node[pos=0.75, above, alabel] {\code{shutdown}} (final.west);
+    \draw[trans] (inactive.south) -- node[right, alabel] {\code{shutdown}} (final.north);
+    \draw[trans] (active.south) .. controls +(0,-2.2) and +(2.2,0) ..
+      node[pos=0.75, above, alabel] {\code{shutdown}} (final.east);
+  \end{tikzpicture}
+  \caption{生命周期节点的四个主状态与五类公开转换}
+  \label{fig:03-06-lifecycle}
+\end{figure}
+
+五类公开转换对应的回调与返回值作用见表~\ref{tab:03-06-transitions}。
+
+\begin{table}[H]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{4pt}
+  \caption{公开转换、回调与返回值的作用}
+  \label{tab:03-06-transitions}
+  \begin{tabularx}{\linewidth}{L{0.13\linewidth}L{0.15\linewidth}L{0.17\linewidth}L{0.15\linewidth}L{0.15\linewidth}Y}
+    \toprule
+    转换（CLI 子命令） & 合法起始主状态 & 执行的回调 & 返回 \code{SUCCESS} 后 & 返回 \code{FAILURE} 后 & 返回 \code{ERROR} 或抛出未捕获异常后 \\
+    \midrule
+    \code{configure} & \code{unconfigured} & \code{on_configure} & \code{inactive} & \code{unconfigured} & \code{errorprocessing} \\
+    \code{activate} & \code{inactive} & \code{on_activate} & \code{active} & \code{inactive} & \code{errorprocessing} \\
+    \code{deactivate} & \code{active} & \code{on_deactivate} & \code{inactive} & \code{active} & \code{errorprocessing} \\
+    \code{cleanup} & \code{inactive} & \code{on_cleanup} & \code{unconfigured} & \code{inactive} & \code{errorprocessing} \\
+    \code{shutdown} & \code{unconfigured}、\code{inactive} 或 \code{active} & \code{on_shutdown} & \code{finalized} & \code{finalized} & \code{errorprocessing} \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+几点说明：
+
+\begin{enumerate}
+  \item \textbf{\code{FAILURE} 是“可预期的拒绝”。} 例如参数越限、关节名非法、设备未连接时，在 \code{on_configure} 里记录错误日志并返回 \code{FAILURE}，节点退回 \code{unconfigured}，修复参数后可以再次 \code{configure}。不要用异常代替正常的校验失败。
+  \item \textbf{\code{ERROR} 或未捕获异常进入 \code{errorprocessing}。} rclpy 会捕获回调中的异常并记录 traceback，然后按 \code{ERROR} 处理；之后状态机调用 \code{on_error}：\code{on_error} 返回 \code{SUCCESS} 时进入 \code{unconfigured}，返回 \code{FAILURE} 或 \code{ERROR} 时进入 \code{finalized}。因此 \code{on_error} 的返回值决定了节点能否重新配置。
+  \item \textbf{\code{shutdown} 的 \code{FAILURE} 也以 \code{finalized} 结束。} 关闭回调即使报告失败，也不能把节点留在原状态。所以关键资源必须在“返回失败之前”尽量释放，不能指望失败会阻止结束。
+  \item \textbf{\code{finalized} 是终点。} 到了 \code{finalized}，公开转换都不再合法；要重新使用这套程序，应结束进程并重新启动一个新的节点。
+\end{enumerate}
+
+\subsection{rclpy 的实现约定}
+\label{sec:03-06-rclpy}
+
+\code{rclpy.lifecycle} 提供的 \code{LifecycleNode} 继承自普通 \code{Node}，并混入状态机相关的服务与回调。官方示例为简短起见，把 \code{rclpy.lifecycle.Node}、\code{State}、\code{Publisher} 作为 \code{LifecycleNode}、\code{LifecycleState}、\code{LifecyclePublisher} 的别名导入；本书为减少歧义，使用完整名称导入：
+
+\begin{BookPanel}{Python\quad rclpy.lifecycle 常用导入}{lifecycle\_imports.py}
+\begin{lstlisting}[style=bookSource]
+from rclpy.lifecycle import (
+    LifecycleNode,
+    LifecyclePublisher,
+    LifecycleState,
+    TransitionCallbackReturn,
+)
+\end{lstlisting}
+\end{BookPanel}
+
+每个转换回调的签名相同：
+
+\begin{BookPanel}{Python\quad 生命周期回调的统一签名}{lifecycle\_callback.py}
+\begin{lstlisting}[style=bookSource]
+def on_configure(self, state: LifecycleState) -> TransitionCallbackReturn: ...
+\end{lstlisting}
+\end{BookPanel}
+
+参数 \code{state} 记录的是\textbf{转换前}的主状态，包含 \code{label} 和 \code{state_id} 两个字段，可用于日志与判断；它并不是转换成功后的目标状态，也不要在回调中直接改它的字段。
+
+编写 rclpy 生命周期节点时，要记住以下规则。
+
+\begin{enumerate}
+  \item \textbf{构造函数只声明参数和字段，不创建受管资源。} \code{__init__} 里调用 \texttt{super().\_\_init\_\_("节点名")}，用 \code{declare_parameter()} 声明参数，把 \code{_publisher}、\code{_timer} 初始化为 \code{None}。节点启动后自然处于 \code{unconfigured}。
+  \item \textbf{在 \code{on_configure} 中读取并校验参数，再创建资源。} 用 \code{create_lifecycle_publisher()} 创建受生命周期管理的发布者（普通 \code{create_publisher()} 创建的发布者不受状态机开关控制）；随后创建定时器。校验失败要返回 \code{FAILURE}，并且不要留下半成品资源。
+  \item \textbf{在 \code{on_activate}、\code{on_deactivate} 中调用基类实现。} rclpy 的 \code{LifecyclePublisher} 会随父节点的 \code{on_activate}、\code{on_deactivate} \textbf{自动}使能、失能。如果你覆盖了这两个回调，却忘了 \code{return super().on_activate(state)}（或 \code{on_deactivate}），状态会显示 \code{active}，但发布者仍处于失能状态，结果一条消息都发不出去。这是最常见的调试陷阱。
+  \item \textbf{在 \code{on_cleanup} 中销毁定时器和发布者，并把字段置回 \code{None}。} \code{cleanup} 之后可以再次 \code{configure}，所以清理必须彻底，且资源释放要可重复进入。\code{on_shutdown} 在终结前也做同样的释放。\code{on_error} 应清理可能已经部分创建的资源。
+  \item \textbf{参数只在构造时声明一次。} \code{cleanup} $\rightarrow$ \code{configure} 可能循环多次，若在 \code{on_configure} 里再次 \code{declare_parameter()} 会报“参数已声明”。\code{on_configure} 只读取、校验当前参数值。
+  \item \textbf{本节示例假定单线程执行器。} 生命周期回调与定时器回调不会并发执行；若使用多线程执行器或自定义回调组，必须另外分析状态转换与数据回调的并发（见 3.5 节）。
+\end{enumerate}
+
+\subsection{完整实现：Joule~0 单关节目标发布节点}
+\label{sec:03-06-impl}
+
+下面实现一个\textbf{教学用}的 \code{Joule0JointCommand} 生命周期节点：默认关节为 \code{turret}，目标角为 \code{0.05 rad}，以 5~Hz 向 \code{joule0/turret_command} 发布 \code{std_msgs/msg/Float64}。参数 \code{joint_name} 决定话题名中的关节名；\code{target_rad} 与 \code{command_rate_hz} 决定目标角与频率。
+
+示例的保护上限 \code{MAX_ABS_TARGET_RAD = 0.10}~rad 只是为教学设定的\textbf{软件示例边界}，不是 Joule~0 的物理限位。本节的话题是抽象教学接口，\textbf{不得直接接到真机执行器}；真实 Joule~0 的指令格式、限位与使能流程应以设备接口契约和第 2.5、6.5 节的安全要求为准。消息使用 \code{Float64} 只是为了突出生命周期主线；第 4.3 节会把项目接口扩展为带关节名、序号、时间戳等字段的正式消息。
+
+\begin{BookPanel}{Python\quad 生命周期托管的单关节目标发布节点}{joint\_command\_node.py}
+\begin{lstlisting}[style=bookSource]
+import math
+
+import rclpy
+from rclpy.executors import ExternalShutdownException
+from rclpy.lifecycle import (
+    LifecycleNode,
+    LifecyclePublisher,
+    LifecycleState,
+    TransitionCallbackReturn,
+)
+from std_msgs.msg import Float64
+
+# 与 3.2 节的 joint_source.py 使用同一份关节名表。
+from joule0_monitor.joint_source import JOINT_NAMES
+
+# 仅为本教学示例设定的软件边界，不是 Joule 0 的物理限位。
+MAX_ABS_TARGET_RAD = 0.10
+
+
+class Joule0JointCommand(LifecycleNode):
+    """由生命周期状态机托管的单关节目标角发布节点（教学用）。"""
+
+    def __init__(self) -> None:
+        super().__init__("joule0_joint_command")
+        # 参数只声明一次；cleanup 后再次 configure 时重新读取当前值。
+        self.declare_parameter("joint_name", "turret")
+        self.declare_parameter("target_rad", 0.05)
+        self.declare_parameter("command_rate_hz", 5.0)
+
+        self._publisher: LifecyclePublisher | None = None
+        self._timer = None
+        self._topic = ""
+        self._target_rad = 0.0
+
+    def on_configure(self, state: LifecycleState) -> TransitionCallbackReturn:
+        joint = str(self.get_parameter("joint_name").value)
+        target = float(self.get_parameter("target_rad").value)
+        rate = float(self.get_parameter("command_rate_hz").value)
+
+        if joint not in JOINT_NAMES:
+            self.get_logger().error(f"未知关节名：{joint}")
+            return TransitionCallbackReturn.FAILURE
+        if not math.isfinite(target) or abs(target) > MAX_ABS_TARGET_RAD:
+            self.get_logger().error(
+                f"target_rad 必须在 ±{MAX_ABS_TARGET_RAD:.2f} rad 以内"
+            )
+            return TransitionCallbackReturn.FAILURE
+        if not math.isfinite(rate) or rate <= 0.0:
+            self.get_logger().error("command_rate_hz 必须为正数")
+            return TransitionCallbackReturn.FAILURE
+
+        self._topic = f"joule0/{joint}_command"
+        self._target_rad = target
+        self._publisher = self.create_lifecycle_publisher(
+            Float64, self._topic, 10
+        )
+        self._timer = self.create_timer(1.0 / rate, self._on_timer)
+        self.get_logger().info(
+            f"已配置：{self._topic}，target={target:.3f} rad，rate={rate:g} Hz"
+        )
+        return TransitionCallbackReturn.SUCCESS
+
+    def on_activate(self, state: LifecycleState) -> TransitionCallbackReturn:
+        self.get_logger().info(f"使能：{self._topic} 开始输出")
+        # 必须调用基类实现，LifecyclePublisher 才会被使能。
+        return super().on_activate(state)
+
+    def on_deactivate(self, state: LifecycleState) -> TransitionCallbackReturn:
+        self.get_logger().info(f"失能：{self._topic} 停止输出")
+        # 必须调用基类实现，LifecyclePublisher 才会被失能。
+        return super().on_deactivate(state)
+
+    def _release_resources(self) -> None:
+        if self._timer is not None:
+            self.destroy_timer(self._timer)
+            self._timer = None
+        if self._publisher is not None:
+            self.destroy_lifecycle_publisher(self._publisher)
+            self._publisher = None
+
+    def on_cleanup(self, state: LifecycleState) -> TransitionCallbackReturn:
+        self._release_resources()
+        self.get_logger().info("已清理：发布者与定时器释放")
+        return TransitionCallbackReturn.SUCCESS
+
+    def on_shutdown(self, state: LifecycleState) -> TransitionCallbackReturn:
+        self._release_resources()
+        self.get_logger().info("已关闭：进入 finalized")
+        return TransitionCallbackReturn.SUCCESS
+
+    def on_error(self, state: LifecycleState) -> TransitionCallbackReturn:
+        self.get_logger().error(f"错误处理：来自 {state.label}")
+        self._release_resources()
+        return TransitionCallbackReturn.SUCCESS
+
+    def _on_timer(self) -> None:
+        # 只有发布者已使能时才发送；失能状态下直接返回。
+        if self._publisher is None or not self._publisher.is_activated:
+            return
+        msg = Float64()
+        msg.data = self._target_rad
+        self._publisher.publish(msg)
+
+
+def main(args=None) -> None:
+    try:
+        with rclpy.init(args=args):
+            node = Joule0JointCommand()
+            rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+
+
+if __name__ == "__main__":
+    main()
+\end{lstlisting}
+\end{BookPanel}
+
+代码与状态的对应关系如下。
+
+\begin{enumerate}
+  \item \textbf{\code{unconfigured}：} 构造完成，只声明了参数；\code{_publisher} 与 \code{_timer} 都是 \code{None}。没有 \code{/joule0/*_command} 话题。
+  \item \textbf{\code{configure}：} \code{on_configure} 校验参数；全部通过后才创建生命周期发布者与定时器；任一校验失败立即返回 \code{FAILURE}，节点仍是 \code{unconfigured}，且不会残留“半个发布者”。
+  \item \textbf{\code{inactive}：} 定时器存在，\code{_on_timer} 也会被调用，但 \code{LifecyclePublisher} 未使能，代码里的 \code{is_activated} 检查让它直接返回；即使不加这层检查，\code{LifecyclePublisher.publish()} 在失能时也不会真正外发消息。\textbf{两种保护都保留，意图更清楚。}
+  \item \textbf{\code{active}：} \code{on_activate} 调用 \code{super()} 使能发布者；定时器每 0.2~s 发布一次目标角。
+  \item \textbf{\code{deactivate}：} \code{on_deactivate} 调用 \code{super()} 使能发布者失效；不再产生新消息。
+  \item \textbf{\code{cleanup}：} \code{_release_resources()} 销毁定时器与发布者，节点回到 \code{unconfigured}，可以再次配置。
+  \item \textbf{\code{shutdown}：} 释放资源后进入 \code{finalized}。
+  \item \textbf{\code{on_error}：} 记录错误、释放可能残留的资源，返回 \code{SUCCESS} 使节点回到 \code{unconfigured} 以便修复后重试；若你希望出错后彻底停用，可返回 \code{FAILURE} 进入 \code{finalized}。
+\end{enumerate}
+
+\textbf{注意：} \code{on_deactivate} 只让本节点\textbf{停止产生新的目标消息}，并不等于使物理关节停止。若下游控制器在收不到新目标时继续执行上一条目标，“停发”反而可能不安全。真机上的安全停止必须通过独立于本节点的安全链路、控制器超时与硬件急停实现（6.5 节）。生命周期节点不能替代急停，也不能检测执行器卡死。
+
+\subsection{用 \texttt{ros2 lifecycle} 驱动与验收}
+\label{sec:03-06-cli}
+
+在 \code{setup.py} 的 \code{console_scripts} 中增加入口（与 3.2 节的 \code{state_monitor} 并列）：
+
+\begin{BookPanel}{Python\quad setup.py 入口点（节选）}{setup.py}
+\begin{lstlisting}[style=bookSource]
+"joint_command = joule0_monitor.joint_command_node:main",
+\end{lstlisting}
+\end{BookPanel}
+
+重新编译、加载环境并启动节点：
+
+\begin{BookPanel}{终端\quad 重新构建并启动生命周期节点}{Bash}
+\begin{lstlisting}[style=bookCommand]
+cd ~/joule0_ws
+colcon build --packages-select joule0_monitor --symlink-install
+source install/setup.bash
+ros2 run joule0_monitor joint_command
+\end{lstlisting}
+\end{BookPanel}
+
+在另一个终端按表~\ref{tab:03-06-cli} 的命令完成生命周期转换的验收。
+
+\begin{table}[H]
+  \centering
+  \small
+  \caption{生命周期转换的 CLI 验证}
+  \label{tab:03-06-cli}
+  \begin{tabularx}{\linewidth}{L{0.13\linewidth}L{0.40\linewidth}Y}
+    \toprule
+    步骤 & 命令 & 预期结果 \\
+    \midrule
+    查看初态 & \code{ros2 lifecycle get /joule0_joint_command} & \code{unconfigured [1]}；此时 \code{ros2 topic list} 没有 \code{/joule0/turret_command} \\
+    查看可用转换 & \code{ros2 lifecycle list /joule0_joint_command} & 列出当前状态下合法的转换（至少 \code{configure}、\code{shutdown}） \\
+    配置 & \code{ros2 lifecycle set /joule0_joint_command configure} & 状态变为 \code{inactive [2]}；终端日志“已配置”；\code{ros2 topic list} 出现 \code{/joule0/turret_command} \\
+    确认未使能 & 另一终端运行 \code{ros2 topic echo /joule0/turret_command} & 等待，无消息输出（发布者存在但未使能）；Ctrl+C 退出 echo \\
+    使能 & \code{ros2 lifecycle set /joule0_joint_command activate} & 状态变为 \code{active [3]}；echo 收到 \code{data: 0.05}，\code{ros2 topic hz /joule0/turret_command} 约为 5~Hz \\
+    失能 & \code{ros2 lifecycle set /joule0_joint_command deactivate} & 状态回到 \code{inactive [2]}；echo 不再收到新消息 \\
+    再次使能 & \code{ros2 lifecycle set /joule0_joint_command activate} & 再次进入 \code{active [3]}，输出恢复；无需重新 \code{configure} \\
+    清理 & 先 \code{deactivate} 并结束 echo，再 \code{ros2 lifecycle set /joule0_joint_command cleanup} & 状态变为 \code{unconfigured [1]}；无其他端点时话题从 \code{ros2 topic list} 消失；可重新 \code{configure} \\
+    关闭 & \code{ros2 lifecycle set /joule0_joint_command shutdown} & 状态变为 \code{finalized [4]}；此后公开转换不再可用；Ctrl+C 结束进程 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+还可以运行 \code{ros2 lifecycle list /joule0_joint_command -a} 查看完整的转换图；\code{ros2 node info /joule0_joint_command} 能看到生命周期节点自带的服务与转换事件发布者。它们都是标准接口，不需要为每个节点自定义管理协议。
+
+\noindent\textbf{故障与非法路径验证}
+
+\begin{enumerate}
+  \item 用 \code{-p target_rad:=0.5} 启动（超出示例边界）。执行 \code{configure} 后日志提示超限，状态仍为 \code{unconfigured [1]}。用 \code{ros2 param set /joule0_joint_command target_rad 0.05} 修正后，再次 \code{configure} 应成功。
+  \item 用 \code{-p joint_name:=unknown} 或 \code{-p command_rate_hz:=0.0} 启动，\code{configure} 应返回失败且状态不变。
+  \item 在 \code{unconfigured} 直接执行 \code{ros2 lifecycle set /joule0_joint_command activate}：转换非法，命令报告失败，状态不变。转换只能从表~\ref{tab:03-06-transitions} 的合法起始状态发起；这也意味着“\code{active} $\rightarrow$ \code{cleanup}”必须先 \code{deactivate}。
+  \item 在 \code{active} 状态执行 \code{deactivate} 后，\code{ros2 topic echo} 不再收到\textbf{新}消息；但已经发到网络中的最后一条消息和下游的控制行为，是生命周期机制管不到的范围。
+\end{enumerate}
+
+\noindent\textbf{安全边界}
+
+生命周期提供的是\textbf{受控使能与可审计的状态}，不是安全完整性等级。它不检测心跳、不处理网络断开、不判断关节是否跟随、不锁存急停；这些必须由 6.5 节的心跳监测、失联安全停机与硬件急停链路完成。生命周期状态切换本身是协作式的：如果管理端失效，节点可能一直停在 \code{active}。因此，在真机上使用本节模式时，还要保留独立急停、指令限幅、指令超时和看门狗，并且不得把本节的教学话题直接接入真实执行器。工程上，把“资源是否就绪”固化为状态机、把“设备是否安全”交给独立安全链路，正是规则意识与工程伦理的体现。
+
+\subsection{常见问题与排查}
+\label{sec:03-06-troubleshooting}
+
+生命周期节点的排查重点是“状态是否正确—回调是否被调用—发布者是否使能”。表~\ref{tab:03-06-troubleshoot} 按“现象—根因—诊断命令—修复措施”列出排查起点。
+
+\begin{troubleshoottable}{生命周期节点的常见问题与排查}{tab:03-06-troubleshoot}
+  \code{ros2 run} 报 “No executable found” & \code{setup.py} 未登记入口，或修改后未重新编译 & \code{ros2 pkg executables joule0_monitor} & 核对拼写，重新 \code{colcon build} 并 \code{source} 环境 \\
+  \code{ros2 node list} 看不到节点 & 未进入 \code{rclpy.spin(node)}；跨机时域、RMW 或发现范围不一致 & \code{ros2 node list}；\code{ros2 lifecycle get /joule0_joint_command} & 检查 \code{spin}；按 2.3 节核对域、RMW 与发现范围 \\
+  状态为 \code{active}，但 \code{echo} 无数据 & 覆盖 \code{on_activate} 时漏掉 \code{super()} 调用，发布者未使能 & \code{ros2 lifecycle get /joule0_joint_command}；检查回调实现 & 补上 \code{return super().on_activate(state)}（以及 \code{on_deactivate}）并重新编译 \\
+  \code{inactive} 时 \code{echo} 无输出 & 正常现象：发布者已创建但未使能，定时器回调直接返回 & \code{ros2 lifecycle get /joule0_joint_command} & 执行 \code{activate} 后再观察 \\
+  再次 \code{configure} 报“参数已声明” & 在 \code{on_configure} 中重复 \code{declare_parameter()} & 查看终端日志与 \code{on_configure} 代码 & 把声明移到 \code{__init__}，配置时只读取、校验当前值 \\
+  \code{ros2 lifecycle set} 报转换非法 & 起始状态不合法，如在 \code{unconfigured} 直接 \code{activate} & \code{ros2 lifecycle list /joule0_joint_command} & 按表~\ref{tab:03-06-transitions} 的合法路径操作，先 \code{configure} 或先 \code{deactivate} \\
+\end{troubleshoottable}
+
+\subsubsection*{本节小结}
+
+生命周期节点用 \code{unconfigured} $\rightarrow$ \code{inactive} $\rightarrow$ \code{active} $\rightarrow$ \code{finalized} 四个主状态和 \code{configure}、\code{activate}、\code{deactivate}、\code{cleanup}、\code{shutdown} 五类公开转换，把资源分配、输出使能与释放变成显式过程。rclpy 中通过继承 \code{LifecycleNode}、实现 \code{on_*} 回调并返回 \code{TransitionCallbackReturn} 来驱动状态机；生命周期发布者只有在 \code{active} 时才真正外发消息，覆盖 \code{on_activate} 或 \code{on_deactivate} 时必须调用基类实现。它使单关节指令发布节点“先检查、再使能、可撤销、可回收”，但它是资源管理机制，不是安全急停。
+
+\subsubsection*{思考与练习}
+
+\begin{enumerate}
+  \item 不看表，写出四个主状态和五类公开转换；指出从 \code{active} 出发可以直接执行哪些公开转换，以及 \code{finalized} 为什么不能“重新 \code{activate}”。
+  \item \code{on_configure} 中“返回 \code{FAILURE}”与“抛出未捕获异常”分别把节点带到哪里？如果要让参数校验失败后可以立即再试一次，应返回哪一个？\code{on_error} 的返回值又如何影响结果？
+  \item 某同学在子类中覆盖了 \code{on_activate}，只写了日志而没有调用 \code{super().on_activate(state)}。\code{ros2 lifecycle get} 会显示什么？\code{ros2 topic echo} 会看到什么？为什么？
+  \item 为什么 \code{declare_parameter()} 应放在 \code{__init__} 而不是 \code{on_configure}？如果一个节点经历 \code{configure} $\rightarrow$ \code{cleanup} $\rightarrow$ \code{configure}，参数在哪里声明、在哪里校验？
+  \item 本节的 \code{deactivate} 之后，关节会立即停止吗？请从“下游是否保持最后指令”的角度解释，并给出真机应增加的两项独立保护。
+  \item 在 \code{Joule0JointCommand} 中增加一个 \code{mode} 参数（取值为 \code{position} 或 \code{velocity}），要求只在 \code{configure} 时校验取值；写出需要修改的位置，并说明为什么这种修改仍符合“构造声明、配置校验”的分层。
+\end{enumerate}

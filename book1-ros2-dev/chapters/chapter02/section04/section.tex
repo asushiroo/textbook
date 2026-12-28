@@ -1,0 +1,369 @@
+\section{设备计算图探测与 ROS~2 接口契约清单建立}
+\label{sec:02-04}
+
+第一次把开发机连上 Joule~0 时，终端里运行 \code{ros2 node list}，往往会看到一串陌生的节点名称。此时即使网络已经连通，仍不能立刻写出可用的程序：状态从哪里读，控制指令发到哪里，消息里写的数值代表角度还是电压，设备允许在什么条件下接受指令，这些问题都不会自动出现在命令行输出里。设备计算图探测要回答前一部分问题，接口契约清单则要回答后一部分问题：前者说明“有哪些接口”，后者说明“这些接口应当怎样使用”。把两者混为一谈，后续代码就可能出现订阅不到数据、正向反向写反，甚至绕过安全条件发送控制指令等问题。
+
+本节把这项工作安排在真正控制机器人之前，因此只做读取和记录，不向设备发送使能、目标位置或履带速度等控制指令。2.5 节会在接口核验完成、限位确认之后，再进行首次低速单关节操作。对初学者来说，记住一条原则比背下所有命令更有用：\keypoint{能够发现一个接口，并不等于可以立即向它发布消息。}
+
+\subsubsection*{本节目标}
+
+\begin{enumerate}
+  \item 能借助 ROS~2 命令行工具查看设备当前的节点与通信关系，判断一个接口是只读监测还是控制入口。
+  \item 能记录消息类型、服务质量、运行频率、单位、坐标系与安全条件，并把探测结果整理成可复查、可更新的接口契约清单。
+  \item 能理解接口清单与设备软件、固件版本的对应关系，按只读边界完成一次可复现的设备计算图探测。
+\end{enumerate}
+
+\subsection{计算图与接口契约}
+\label{sec:02-04-graph}
+
+为了在后续章节中准确使用这些名称，下面先给出本节几个核心概念的正式定义。这里所说的“设备”既包括设备内部运行的原生节点，也包括将设备接入 ROS~2 的桥接节点；桥接节点有时会改写节点名、话题名或单位，因此不能把它从设备计算图中排除在外。
+
+\begin{definition}{设备计算图}{02-04-device-graph}
+设备计算图是指设备及其桥接节点在当前 ROS~2 通信域中的运行时通信关系。它以参与通信的节点为顶点，以节点之间通过话题、服务、动作建立的通信关系为边，并附带消息类型、QoS、参数和坐标系等属性。
+\end{definition}
+
+\begin{definition}{设备计算图探测}{02-04-probing}
+设备计算图探测是指在不向设备发送使能、目标或动作等控制指令的前提下，利用 ROS~2 的只读工具获取当前通信域中的节点、话题、服务、动作、参数及其端点，并记录消息类型、QoS、运行频率和坐标约定等信息的完整过程。其直接产物是设备接口清单。
+\end{definition}
+
+\begin{definition}{设备接口清单}{02-04-interface-list}
+设备接口清单是对一次或一段时间内探测到的节点和接口所作的事实记录，主要包括节点名称、接口名称、接口类型、端点角色和运行属性，不包含尚未核验的语义解释，也不构成控制授权。
+\end{definition}
+
+\begin{definition}{接口契约}{02-04-contract}
+接口契约是在设备接口清单的基础上，对每个接口的用途、通信方向、数据语义、单位与坐标系、QoS 与频率、使用前提、安全属性和版本信息作出的明确约定。它回答一个接口应当怎样使用、在什么条件下使用。
+\end{definition}
+
+\begin{definition}{接口契约清单}{02-04-contract-list}
+接口契约清单是指按统一结构整理、与设备版本对应并作为后续开发和维护依据的一组接口契约文档。
+\end{definition}
+
+图~\ref{fig:02-04-workflow} 概括了这些对象之间的关系：探测阶段只读取计算图，不向设备发送控制指令；整理阶段再对照接口手册和现场观察补充语义、单位与安全条件，形成可复查的接口契约。
+
+\begin{figure}[htbp]
+  \centering
+  \begin{tikzpicture}[
+    node distance=7mm and 15mm,
+    stepbox/.style={block, text width=34mm, minimum height=21mm},
+    contractbox/.style={block, draw=second, fill=second!8, text width=34mm, minimum height=21mm},
+    phasewarn/.style={warnbox, text width=42mm},
+    phasebox/.style={block, text width=70mm, minimum height=12mm, font=\footnotesize}
+  ]
+    \node[stepbox] (probe) {\textbf{（1）只读计算图探测}\\[2pt]{\footnotesize 设备节点与桥接节点\\ 节点·话题·服务·动作\\ 参数·端点}};
+    \node[stepbox, right=15mm of probe] (list) {\textbf{（2）设备接口清单}\\[2pt]{\footnotesize 名称·类型·方向\\ 端点·QoS·频率}};
+    \node[contractbox, right=15mm of list] (contract) {\textbf{（3）接口契约}\\[2pt]{\footnotesize 用途·单位·坐标\\ 安全条件·版本}};
+
+    \draw[flow] (probe) -- node[above, font=\scriptsize] {只读导出} (list);
+    \draw[flow] (list) -- node[above, font=\scriptsize] {逐项核验} (contract);
+
+    \node[phasewarn, below=9mm of probe.south west, anchor=north west] (ro) {探测阶段：只读\\ 不使能·不发目标·不调用动作};
+    \node[phasebox, anchor=west] (sort) at ([xshift=4mm]ro.east) {整理阶段：对照接口手册与现场结果逐项核验\\ 控制测试留到 2.5 节；接口契约随设备版本保存};
+  \end{tikzpicture}
+  \caption{设备计算图探测与接口契约编制流程}
+  \label{fig:02-04-workflow}
+\end{figure}
+
+ROS~2 程序运行时，参与通信的各个节点及其连接关系构成一张动态变化的“计算图”。节点通常承担某项功能，话题由发布者向订阅者传递消息，服务完成一次请求和应答，动作面向需要持续一段时间并可能返回反馈的任务，参数则是节点在运行时使用的可配置项。\code{ros2 node list} 列出节点，\code{ros2 topic list} 列出话题，其他同类命令分别列出服务、动作和参数。为了便于对照，表~\ref{tab:02-04-objects} 汇总了这些对象在计算图中的表现，以及接口契约还需要补充的信息。
+
+\begin{table}[H]
+  \centering
+  \small
+  \caption{ROS~2 计算图中的基本对象}
+  \label{tab:02-04-objects}
+  \begin{tabularx}{\linewidth}{L{0.10\linewidth}L{0.24\linewidth}L{0.28\linewidth}Y}
+    \toprule
+    对象 & 定义 & 在计算图中的表现 & 接口契约还需补充 \\
+    \midrule
+    节点 & 能够参与 ROS~2 通信的运行实体 & 图的参与者，向外提供话题、服务或动作端点 & 功能角色、所在主机、命名空间、启动方式 \\
+    话题 & 采用发布/订阅模型、以名称为标识的消息通道 & 发布者向订阅者持续传递同一类型的消息 & 消息单位、坐标系、频率、安全属性 \\
+    服务 & 客户端发出一次请求、服务端返回一次应答的接口 & 客户端和服务端之间的一次请求--应答关系 & 请求与应答的语义、超时、幂等性、副作用 \\
+    动作 & 客户端发送目标、服务端持续反馈并最终返回结果的接口 & 动作客户端与动作服务端之间的目标--反馈--结果关系 & 目标、反馈与结果的含义，取消与超时条件，安全条件 \\
+    参数 & 与节点关联、可在运行时读取或修改的配置项 & 属于节点自身的配置，不出现在话题列表中 & 类型、取值范围、可写性、修改后的行为 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+表~\ref{tab:02-04-objects} 区分了这些对象在计算图中的角色。为了进一步说明它们之间的连接方式，图~\ref{fig:02-04-bridge} 给出了一个含桥接节点的计算图示例。图中的节点名与接口名仅作教学示例，实际执行时应以现场探测和接口手册为准。
+
+\begin{figure}[htbp]
+  \centering
+  \begin{tikzpicture}[
+    >=Stealth,
+    nativebox/.style={block, font=\footnotesize, draw=gray!65, fill=gray!10, text width=28mm, minimum height=16mm},
+    bridgebox/.style={block, draw=structurecolor, fill=structurecolor!14, text width=26mm, minimum height=16mm},
+    monbox/.style={block, draw=main, fill=main!10, text width=28mm, minimum height=16mm},
+    ctrlbox/.style={block, draw=third!75!black, fill=third!10, text width=26mm, minimum height=16mm},
+    parambox/.style={block, draw=structurecolor!60, fill=white, dashed, text width=27mm, minimum height=10mm, font=\footnotesize},
+    protoarrow/.style={-{Stealth[length=2.3mm]}, thick, dashed, draw=structurecolor},
+    topicarrow/.style={-{Stealth[length=2.3mm]}, thick, draw=main},
+    svcarrow/.style={-{Stealth[length=2.3mm]}, thick, dashed, draw=second},
+    actarrow/.style={-{Stealth[length=2.3mm]}, thick, dash pattern=on 4pt off 2pt on 1.2pt off 2pt, draw=third!75!black},
+    paramarrow/.style={-{Stealth[length=2.1mm]}, thick, dotted, draw=structurecolor!70},
+    annot/.style={font=\scriptsize, align=center},
+    leglabel/.style={font=\scriptsize, anchor=west}
+  ]
+    % 设备原生侧
+    \fill[gray!4, rounded corners=3pt] (0,2.9) rectangle (3.3,8.0);
+    \draw[gray!65, dashed, rounded corners=3pt] (0,2.9) rectangle (3.3,8.0);
+    \node[font=\footnotesize, anchor=south] at (1.65,8.05) {设备原生侧};
+    \node[nativebox] (native) at (1.65,5.45) {设备原生功能\\（非 ROS~2 节点）};
+
+    % ROS 2 通信域
+    \fill[structurecolor!3, rounded corners=3pt] (4.0,0.55) rectangle (16.6,8.3);
+    \draw[structurecolor!60, dashed, rounded corners=3pt] (4.0,0.55) rectangle (16.6,8.3);
+    \node[font=\footnotesize, anchor=south east] at (16.55,8.35) {ROS~2 通信域};
+
+    \node[bridgebox] (bridge) at (8.0,6.7) {\textbf{桥接节点}\\[1pt]{\scriptsize 协议转换与名称改写}};
+    \node[monbox] (mon) at (14.2,6.7) {\textbf{状态监测节点}\\[1pt]{\scriptsize（只读）}};
+    \node[ctrlbox] (ctrl) at (9.9,1.9) {\textbf{控制节点}};
+    \node[parambox] (param) at (14.3,1.75) {参数示例\\ \texttt{max\_velocity}};
+
+    % 原生协议
+    \draw[protoarrow] (native.east) to[bend left=8] node[annot, above=1pt] {原生协议} (bridge.west);
+
+    % 话题：桥接节点 -> 状态监测节点
+    \draw[topicarrow] (bridge.east) -- node[annot, above=2pt] {话题\\ \texttt{/device/joint\_states}} (mon.west);
+
+    % 控制节点 -> 桥接节点：话题 / 服务 / 动作
+    \draw[topicarrow] ([xshift=-4mm]ctrl.north) to[bend left=12]
+      node[annot, pos=0.5, anchor=east, xshift=-2mm] {话题\\ \texttt{/device/target\_angles}} ([xshift=-10mm]bridge.south);
+    \draw[svcarrow] (ctrl.north) --
+      node[annot, pos=0.32, anchor=west, xshift=1.5mm] {服务\\ \texttt{/device/reset}} ([xshift=-1mm]bridge.south);
+    \draw[actarrow] ([xshift=5mm]ctrl.north) to[bend right=42]
+      node[annot, pos=0.5, anchor=west, xshift=2mm] {动作\\ \texttt{/device/calibrate}} ([xshift=9mm]bridge.south);
+
+    % 参数
+    \draw[paramarrow] (param.west) -- (ctrl.east);
+
+    % 图例
+    \node[font=\scriptsize\bfseries, anchor=west] at (0.05,2.55) {图例};
+    \draw[topicarrow] (0.1,2.15) -- (1.05,2.15); \node[leglabel] at (1.1,2.15) {话题};
+    \draw[svcarrow] (0.1,1.75) -- (1.05,1.75); \node[leglabel] at (1.1,1.75) {服务};
+    \draw[actarrow] (0.1,1.35) -- (1.05,1.35); \node[leglabel] at (1.1,1.35) {动作};
+    \draw[paramarrow] (0.1,0.95) -- (1.05,0.95); \node[leglabel] at (1.1,0.95) {参数};
+  \end{tikzpicture}
+  \caption{含桥接节点的 ROS~2 计算图示意}
+  \label{fig:02-04-bridge}
+\end{figure}
+
+计算图只描述通信结构。比如，一个名为 \code{/joint_states} 的话题可以由设备发布、由开发机订阅，也可以使用 \code{sensor_msgs/msg/JointState} 类型；仅凭这些信息，仍然不知道角度采用弧度还是角度，不知道数组中几个关节的排列顺序，也不知道话题发布周期是多少毫秒。类似地，看到某个服务名称里有“reset”，并不能据此判断调用它是否会复位机器人或清空状态。接口契约就是把这些额外信息写清楚：谁提供接口，谁使用接口，接口传递什么数据，数据怎样解释，什么情况下允许调用，以及调用失败或失联时会发生什么。
+
+可以用日常生活中的插头作一个类比。接口名称和消息类型像插头的形状，形状匹配只说明二者能够接上；电压、极性、允许通过的电流和接地方式同样重要，缺少这些信息，接通电源仍然可能损坏设备。工程中的接口契约承担的正是这类说明工作。它不替代设备手册，而是把手册中的接口约定、现场探测结果和本课程后续程序所依赖的条件整理在一起，形成一份团队能够共同查看和核对的文档。
+
+如果 Joule~0 通过桥接节点接入 ROS~2，还需要特别注意桥接层带来的变化。这里所说的桥接节点，是指连接设备原生通信协议与 ROS~2 计算图、负责协议转换以及可能的名称、消息类型、单位或通信域转换的节点。桥接节点本身也是计算图的一部分，并可能改变节点名称、话题名称、消息类型、单位或通信域。探测时看到的 \code{/bridge/...} 话题不一定就是设备内部原生接口的名称，契约中也应注记桥接位于哪台主机、连接的是哪两个域。
+
+设备在不同工作模式、不同启动顺序或不同固件版本下暴露的计算图可能不同。因此，一份可用的接口契约除了接口本身，还要记录设备编号、固件版本、ROS~2 发行版、RMW 实现、\code{ROS_DOMAIN_ID}、开发机标识、探测日期和探测人。缺少这些信息的清单很难复现，也无法判断它是否仍然适用于眼前的设备。
+
+\begin{boundarybox}[真机接口与运行边界说明：节点名、单位与数值示例]
+本节图中的 \code{/device/...} 等节点名与话题名，以及后文出现的 20 Hz、深度 10、四关节顺序等数值，均仅作教学示例，不代表所有批次 Joule~0 的出厂默认接口。真实设备的节点名、话题名、消息类型、控制频率、角度单位（弧度还是度）与安全条件，一律以设备实机接口手册和实验室现场探测结果为准；若设备经桥接节点接入 ROS~2，契约中还应写清桥接所在主机及其连接的两个通信域。
+\end{boundarybox}
+
+\subsection{只读探测前的准备}
+\label{sec:02-04-prepare}
+
+探测之前，应先确认网络和 ROS~2 环境与 2.3 节建立的条件一致：开发机要能 \code{ping} 通设备，同时加载与本机 ROS~2 发行版匹配的环境脚本。下面的命令用于查看当前终端的 ROS~2 发行版环境，其中通信域与 RMW 实现是判断“看得见”还是“看不见”设备的关键。
+
+\begin{BookPanel}{终端核对\quad 探测前的环境检查}{Bash}
+\begin{lstlisting}[style=bookCommand]
+source /opt/ros/<distro>/setup.bash
+printenv | grep -E 'ROS_DOMAIN_ID|RMW_IMPLEMENTATION' || true
+\end{lstlisting}
+\end{BookPanel}
+
+输出为空并不一定代表配置错误，可能只是使用了默认值；关键是开发机与设备必须处于同一个通信域，并使用兼容的中间件配置。如果使用桥接方式，还要确认桥接进程已经启动，桥接两侧的通信域设置正确。探测期间不要随意修改通信域或反复重启设备服务，否则很容易把环境不一致误认为设备没有提供接口。
+
+本节需要遵守只读边界。这里的“只读”，是指不通过发布话题消息、调用服务、发送动作目标或修改参数来改变设备状态。\code{ros2 topic pub} 会向话题发布消息，\code{ros2 service call} 会向服务发出请求，\code{ros2 action send_goal} 会让设备执行任务，\code{ros2 param set} 会改变节点参数；这些操作在接口尚未核验、人员尚未确认安全条件之前不能用来“试一试有没有反应”。急停、使能、模式切换、目标位置和目标速度等接口在这项工作中只能登记，不能发布测试消息。
+
+\begin{safetybox}[安全边界：本节只读，不试探控制接口]
+\begin{enumerate}
+  \item \textbf{禁止写操作试探：}探测期间不得以发布话题消息、调用服务、发送动作目标或修改参数的方式改变设备状态，“试一试有没有反应”不构成安全条件确认。
+  \item \textbf{安全关键接口只登记：}急停、使能、模式切换、目标位置和目标速度等接口在本节只记录名称、类型与端点，不发布、不调用、不发目标。
+  \item \textbf{订阅同样占用资源：}\code{ros2 topic echo} 与 \code{ros2 topic hz} 本身只是建立订阅，但仍会占用带宽；只对确认安全的状态类话题做短时频率测量，图像类话题先记录名称、类型、端点和频率元信息，不持续回显数据。
+  \item \textbf{现场保持安全状态：}探测过程中设备处于空闲状态，急停装置处于可以立即操作的位置，现场没有人员进入运动范围。
+\end{enumerate}
+\end{safetybox}
+
+开始记录之前，可以在清单首页写下设备编号、设备 IP、固件版本、ROS~2 发行版、RMW 实现、\code{ROS_DOMAIN_ID}、开发机主机名和 IP、探测日期以及探测人。这些信息看起来琐碎，却决定了这份清单能否在几周后被其他同学复现。多人共用实验室时，昨天的接口名称未必等于今天的接口名称。
+
+\subsection{用 ROS~2 命令行看清设备接口}
+\label{sec:02-04-cli}
+
+确认环境后，可以从节点、话题、服务、动作、参数和消息类型几个角度观察设备。表~\ref{tab:02-04-readonly-cmds} 汇总了常用的只读命令及其用途，实际使用时可根据设备提供的接口和 ROS~2 发行版取舍。
+
+\begin{table}[H]
+  \centering
+  \small
+  \caption{计算图探测常用只读命令}
+  \label{tab:02-04-readonly-cmds}
+  \begin{tabularx}{\linewidth}{L{0.32\linewidth}L{0.115\linewidth}Y}
+    \toprule
+    命令 & 观察对象 & 用途与注意事项 \\
+    \midrule
+    \code{ros2 node list} & 节点 & 查看当前通信域中有哪些节点；输出为空时先排查环境，不要急于修改设备配置 \\
+    \texttt{ros2 node info <节点名>} & 节点上的端点 & 列出该节点的发布、订阅、服务端和动作端，适合从节点视角建立清单 \\
+    \code{ros2 topic list -t} & 话题及类型 & 列出话题名称和消息类型，便于核对同名但类型不同的情况 \\
+    \texttt{ros2 topic info <话题名> -v} & 话题端点与 QoS & 显示发布者、订阅者及 QoS 配置，适合从话题视角核对通信方向 \\
+    \code{ros2 service list -t} & 服务及类型 & 列出服务名称和类型；服务可能有副作用，只查看，不调用 \\
+    \code{ros2 action list -t} & 动作及类型 & 列出动作名称和类型；动作通常对应长时间执行的任务 \\
+    \texttt{ros2 param list <节点名>} & 参数 & 查看节点有哪些参数；需要修改参数时另按实验要求处理 \\
+    \texttt{ros2 interface show <类型>} & 接口定义 & 查看消息、服务或动作的字段定义；类型路径中的 msg 可换成 srv 或 action \\
+    \texttt{ros2 topic hz <话题名>} & 话题频率 & 对状态类话题做短时测量；会建立订阅，图像类话题不宜连续测量 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\code{ros2 node list} 给出当前通信域中的节点名称，\code{ros2 node info} 则从一个节点出发，列出它发布的话题、订阅的话题、提供的服务、使用的动作客户端或服务端。\code{ros2 topic info -v} 从话题出发列出发布者和订阅者，以及它们的服务质量配置，这和从节点出发看到的端点信息正好互为印证。只看其中一个方向，有时会漏掉发布端与订阅端配置不一致的问题。这里所说的端点，是指某个节点上的具体发布者、订阅者、服务端或动作端实例；同一个话题可能同时存在多个端点。
+
+探测中容易被初学者忽略的一项信息是服务质量（Quality of Service，QoS）。在本书中，QoS 指发布端和订阅端在可靠性、持久性、历史深度、截止时间、存活期等方面共同遵守的通信约束。它规定消息是否需要确认、丢包后是否重传、后来加入的订阅者能不能拿到最后一条状态消息，以及发布者的存活状态如何检测。表~\ref{tab:02-04-qos} 列出其中最常见的几类字段。
+
+\begin{table}[H]
+  \centering
+  \small
+  \caption{QoS 配置中需要核对的字段}
+  \label{tab:02-04-qos}
+  \begin{tabularx}{\linewidth}{L{0.19\linewidth}L{0.30\linewidth}Y}
+    \toprule
+    字段 & 含义 & 记录时关注什么 \\
+    \midrule
+    \code{Reliability} & 消息交付的可靠性要求 & \code{Reliable} 与 \code{Best effort} 的选择及两端是否一致 \\
+    \code{Durability} & 发布者是否保留历史样本 & \code{Volatile} 与 \code{Transient local} 对后加入订阅者的影响 \\
+    \code{History / Depth} & 历史消息的保存方式与深度 & 负载较高时是否容易丢弃状态更新 \\
+    \code{Deadline} & 周期消息的截止时间 & 超时能否被检测，超时后如何处理 \\
+    \code{Liveliness} & 发布者存活状态的判定方式 & 发布端失联时订阅端多久能够感知 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\code{ros2 topic info -v} 可以显示端点的 QoS 配置；即使发布者和订阅者都出现在列表中，双方配置不兼容时也可能收不到数据。记录 QoS 时不需要一次理解所有策略，但应把可靠性、持久性、历史深度等关键配置抄录下来，便于后续对照。
+
+对需要知道实际发送快慢的状态话题，可以用 \texttt{ros2 topic hz <话题名>} 进行短时测量，记录测量持续了多长时间、平均频率是多少以及是否有明显波动。话题频率指单位时间内接收到的消息条数，单位是赫兹；发布周期指相邻两条消息之间的时间间隔，稳定运行时二者互为倒数。测量时应选择状态类、安全的只读话题，不驱动任何执行机构。图像和点云话题可能达到很高的带宽，本节只需要记录接口信息；确实需要观察画面时，应使用专门的可视化工具，而不是让原始数据持续输出在终端里。
+
+有些情况下，计算图显示话题和服务存在，但开发机读不到消息类型，或者只能看到桥接节点而看不到设备内部节点。前者往往与接口包未加载、接口包版本不匹配有关，后者则与桥接配置或设备启动流程有关。这类问题应作为清单中的“待核验”项记录下来，不能直接当成设备没有相应功能。初学者遇到这些现象时，先检查环境和启动状态，再检查设备手册，比反复修改代码更有效。
+
+\subsection{从探测结果到接口契约}
+\label{sec:02-04-contract}
+
+探测得到的是原始清单。把它整理成契约时，需要给每一条接口补充用途、方向和约束。对话题来说，一条完整的契约至少应包含接口名称、消息类型、通信方向、端点、QoS、频率、单位与坐标系、安全属性和版本信息。表~\ref{tab:02-04-contract-example} 以一条假想的状态话题为例，说明这些字段的填写方式；表中的接口名和数值仅作格式示例，实际填写时必须依据现场探测和接口手册。
+
+\begin{table}[H]
+  \centering
+  \small
+  \caption{话题接口契约的建议字段与填写示例}
+  \label{tab:02-04-contract-example}
+  \begin{tabularx}{\linewidth}{L{0.19\linewidth}L{0.30\linewidth}Y}
+    \toprule
+    字段 & 填写内容 & 示例 \\
+    \midrule
+    接口名称与类型 & 话题名及其完整消息类型 & \code{/<ns>/joint_states}，\code{sensor_msgs/msg/JointState} \\
+    通信方向 & 设备$\rightarrow$上位机，或上位机$\rightarrow$设备 & 设备$\rightarrow$上位机 \\
+    端点 & 发布节点和订阅节点 & 设备侧节点发布，状态监测节点订阅 \\
+    QoS & 可靠性、持久性、历史深度等 & \code{Reliable}，\code{Keep last}，\code{Depth=10} \\
+    频率与周期 & 实测频率或设计周期，并注明测量方法 & 20 Hz，50 ms（短时实测） \\
+    单位、符号与坐标系 & 角度、速度、关节顺序和正方向等 & rad；关节顺序 \code{[turret, boom, arm, bucket]} \\
+    安全属性与使用前提 & 只读、控制或安全关键，以及使能、租约等条件 & 只读；正常状态下可订阅 \\
+    版本信息 & 设备固件、ROS~2 发行版、探测日期与探测人 & 固件 X.Y.Z；ROS~2 发行版 XX；2026-XX-XX \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+通信方向要通过端点角色确定，不能根据话题名称猜测。对话题而言，本书把接口方向定义为消息在设备与上位机之间的流动方向：设备发布、开发机订阅的方向称为设备$\rightarrow$上位机方向，通常作为状态读取方向；开发机发布、设备订阅的方向称为上位机$\rightarrow$设备方向，可能构成一条控制路径。一个名字里带 \code{status} 的话题有可能订阅了控制状态，一个名字看起来像状态接口的话题也可能允许开发机写入。最可靠的办法是查看 \code{ros2 topic info -v} 和 \code{ros2 node info}，确认发布者和订阅者分别是谁，并进一步结合设备手册确认这条消息的用途。把方向写错，轻则程序没有反应，重则把状态数据误当成控制入口。
+
+消息类型是对消息字段名称、字段数据类型、字段顺序和数组结构的定义，它决定消息如何编码，并不能说明字段的物理含义。举例来说，即使某个状态话题使用 \code{sensor_msgs/msg/JointState}，仍然需要说明角度单位是弧度还是角度、正方向如何定义、几个元素依次对应哪几个关节。若契约中只写了“使用 JointState 类型”，不同的开发者完全可能按不同的顺序解释同一个数组。涉及速度、力矩、PWM 或归一化指令时，还要记录取值范围、是否存在死区、符号是否与执行机构方向一致。若设备明确没有速度反馈，也应在契约里写明这一点，避免后续程序把开环指令误当作闭环反馈。
+
+安全条件是接口契约不可缺少的一部分。在本书中，安全关键接口指一旦错误调用、错误赋值或在错误时机调用，就可能直接导致执行机构运动、设备失去控制或绕过保护机制的接口，例如急停、使能、模式切换以及目标位置、目标速度等接口。控制接口通常还依赖一系列前置条件，例如先取得控制权、满足使能条件、操作员保持在位、心跳或租约尚未超时。某些设备只提供实体急停按钮，并不提供通过 ROS~2 话题触发急停的接口；如果情况如此，契约中应直接写明“没有软件急停接口”，不能因为探测清单里没有相关话题就留空。空白容易使后来的人误以为可以通过发送某个消息实现急停。对安全关键接口，应单独标出其用途、触发后果以及使用前必须确认的条件。
+
+接口契约还应说明哪些接口允许在什么阶段使用。可以按用途把接口分成只读监测、控制指令和安全关键等类别，但类别本身不应取代具体说明。同样是控制话题，位置目标和履带速度目标的消息格式、超时处理和适用条件可能完全不同；同样是状态话题，有些只用于显示，有些会参与限位判断或安全连锁。契约中对每个接口的具体描述，比简单的分类更能指导后续开发。
+
+契约需要和版本一起保存。每次固件升级、桥接改造或启动方式变化后，都应重新探测并与旧清单比较，确认哪些接口被增删、哪些类型或 QoS 发生变化、哪些字段的单位和顺序发生调整。更新后的契约应保留版本信息，让后续代码能够对应到它依据的那一版设备接口。旧清单可以留作历史记录，但不应继续作为控制程序的唯一依据。
+
+\subsection{实践：导出一份可复现的接口清单}
+\label{sec:02-04-practice}
+
+为了让探测过程可重复，可以把只读命令写成脚本。下面的脚本只读取节点、话题、服务、动作、参数以及端点信息，不发布消息、不调用服务或动作，也不修改参数。脚本运行前仍应按 2.3 节确认网络和通信域，并遵守 2.4.2 节的只读原则。
+
+\begin{BookPanel}{Bash\quad 只读计算图探测与清单导出脚本}{probe\_graph.sh}
+\begin{lstlisting}[style=bookSource,language=bash]
+#!/usr/bin/env bash
+set -euo pipefail
+
+OUT="ros2_graph_$(date +%Y%m%d_%H%M%S)"
+mkdir -p "$OUT/nodes" "$OUT/params" "$OUT/topics"
+
+{
+  echo "date=$(date -Is)"
+  echo "host=$(hostname)"
+  echo "ros_distro=${ROS_DISTRO:-unknown}"
+  echo "ros_domain_id=${ROS_DOMAIN_ID:-0}"
+  echo "rmw=${RMW_IMPLEMENTATION:-default}"
+  echo "device_ip=<手动填写>"
+  echo "device_firmware=<手动填写>"
+} > "$OUT/META.txt"
+
+ros2 node list | sort > "$OUT/nodes.txt"
+ros2 topic list -t | sort > "$OUT/topics.txt"
+ros2 service list -t | sort > "$OUT/services.txt"
+ros2 action list -t | sort > "$OUT/actions.txt"
+ros2 interface list | sort > "$OUT/interfaces.txt"
+
+while IFS= read -r node; do
+  [ -n "$node" ] || continue
+  safe_node=$(printf '%s' "$node" | tr -c 'A-Za-z0-9_.-' '_')
+  ros2 node info "$node" > "$OUT/nodes/${safe_node}.txt"
+  ros2 param list "$node" > "$OUT/params/${safe_node}.txt" 2>&1 || true
+done < "$OUT/nodes.txt"
+
+ros2 topic list | while IFS= read -r topic; do
+  [ -n "$topic" ] || continue
+  safe_topic=$(printf '%s' "$topic" | tr -c 'A-Za-z0-9_.-' '_')
+  ros2 topic info "$topic" -v > "$OUT/topics/${safe_topic}.txt" || true
+done
+
+echo "导出完成：$OUT"
+\end{lstlisting}
+\end{BookPanel}
+
+脚本输出的 \code{nodes.txt}、\code{topics.txt}、\code{services.txt}、\code{actions.txt} 和 \code{interfaces.txt} 是索引文件，每个节点和每个话题的详细信息分别放在 \code{nodes/}、\code{params/}、\code{topics/} 目录下。这样处理的好处是，同一份清单既方便快速浏览，也方便在排查问题时回到某个节点的原始输出。如果某个 ROS~2 发行版对命令选项的支持与本例不同，应以该版本 \texttt{ros2 <命令> --help} 的输出为准，并把版本信息补进探测记录。
+
+脚本没有主动执行 \code{ros2 topic hz} 或 \code{ros2 topic echo}，因为并非所有话题都适合持续订阅。原始的节点与端点信息导出之后，可以在教师或现场负责人确认安全的前提下，选取两到三个状态类话题做短时频率测量，再把测量方法和结果补入契约。对发现的消息类型，则用 \code{ros2 interface show} 查看字段定义；如果开发机缺少对应接口包，应获取与设备相同版本的接口定义后再补充说明。
+
+完成原始数据采集后，需要把结果整理成接口契约。整理时应对照设备接口手册和现场实际输出逐项确认，把已经确认、存在差异和仍待核验的内容分别标注。对于无法确认的字段，例如某个数组元素的确切含义或某个服务的副作用，保留问题记录比凭经验补写更可靠。最后由另一名同学对照原始输出复核，确认契约没有把“发现接口”写成“可以直接控制”。
+
+本节实践的评价重点不是让机器人完成某个动作，而是清单的完整、准确和可复现。表~\ref{tab:02-04-acceptance} 列出了建议的验收标准，其中安全合规是本节必须满足的要求。
+
+\begin{table}[H]
+  \centering
+  \small
+  \caption{接口清单实践任务的验收标准}
+  \label{tab:02-04-acceptance}
+  \begin{tabularx}{\linewidth}{L{0.16\linewidth}L{0.45\linewidth}Y}
+    \toprule
+    评价项 & 合格标准 & 形成的材料 \\
+    \midrule
+    节点与端点覆盖 & 覆盖本次计算图发现的全部节点，并说明各节点角色 & 节点清单和节点详情文件 \\
+    接口契约完整率 & 必填字段均有记录；无法确认项明确标注 & 接口契约清单 \\
+    类型与消息定义 & 关键消息类型能够通过 \code{ros2 interface show} 读取 & 类型定义和来源记录 \\
+    频率测量 & 至少完成两个状态类话题的短时测量，注明方法 & 测量记录 \\
+    安全合规 & 控制类操作次数为零；无发布、调用动作或修改参数 & 操作记录与复核意见 \\
+    版本与可复现性 & 原始输出、契约文档和探测元数据保存在版本目录中 & 版本目录和复核记录 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\subsection{常见问题与排查}
+\label{sec:02-04-troubleshooting}
+
+探测过程中出现的问题，大多可以归入环境、接口定义、QoS 或版本变化四类。表~\ref{tab:02-04-troubleshoot} 给出常见的现象和优先检查项；表中列出的只是排查起点，具体处理仍应以设备手册和实际输出为准。
+
+\begin{troubleshoottable}{计算图探测中的常见问题}{tab:02-04-troubleshoot}
+  \code{ros2 node list} 为空 & 通信域、RMW、网络或桥接进程不一致 & \texttt{echo \$ROS\_DISTRO \$ROS\_DOMAIN\_ID \$RMW\_IMPLEMENTATION} & 先确认开发机与设备处在同一通信环境，再检查桥接两端配置 \\
+  话题存在但读不到类型 & 接口包未加载，或设备与开发机接口版本不一致 & \code{ros2 topic list -t}；\code{ros2 interface list} & 获取同版本接口定义并重新加载环境，不要猜测字段 \\
+  端点都存在但收不到数据 & QoS 不兼容、命名空间不一致，或控制前置条件未满足 & \texttt{ros2 topic info <话题名> -v} & 核对端点配置与控制前置条件，不用发送控制指令来试探 \\
+  计算图与旧资料不一致 & 固件升级、启动方式或桥接配置发生变化 & \code{ros2 node list}；\texttt{ros2 topic list -t} 重新导出 & 重新探测后与旧契约做差异对比，并更新版本目录 \\
+  终端出现大量图像输出 & 对图像或点云话题使用了持续回显 & \texttt{ros2 topic info <话题名>} & 只查看元信息，需要观察画面时使用专门的可视化工具 \\
+\end{troubleshoottable}
+
+遇到计算图内容与资料不一致时，应把它当作版本管理的信号，而不是简单地修改程序去适应眼前机器。重新查看设备固件、启动方式和桥接配置，导出新的清单并与旧契约对比，可以判断差异来自接口增删、类型变化、QoS 调整还是桥接改名。把探测发现记录到版本目录中，后续同学才能知道程序是基于哪一版接口编写的。
+
+\subsubsection*{本节小结}
+
+设备计算图探测只回答“设备暴露了哪些接口”，接口契约才回答“这些接口应当怎样使用”。按只读边界完成探测，记录节点、话题、服务、动作、参数及其端点与 QoS，再对照接口手册和现场结果补全单位、坐标系、安全条件与版本信息，才能得到一份可复查、可更新的契约清单。清单会随固件、桥接和启动方式一起演进，下一节将在接口核验和限位确认之后，进行首次低速单关节操作。

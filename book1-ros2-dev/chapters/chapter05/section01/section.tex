@@ -1,0 +1,243 @@
+% 5.1 空间位姿描述与挖掘机多连杆坐标系约定
+
+\section{空间位姿描述与挖掘机多连杆坐标系约定}
+\label{sec:05-01}
+
+\subsection{位置、姿态与坐标系}
+
+机器人在空间中的\textbf{位姿}（pose）由两部分组成：\textbf{位置}（position）回答“在哪里”，\textbf{姿态}（orientation）回答“朝哪个方向”。位置是一个点，姿态是一组坐标轴的方向；两者都必须说明参照的坐标系。离开参照系谈“坐标”或“角度”，就像只说“温度是 20”而不说摄氏还是华氏。
+
+记坐标系 $A$ 的原点为 $O_A$，三个单位坐标轴为 $\hat{\mathbf x}_A,\hat{\mathbf y}_A,\hat{\mathbf z}_A$。点 $P$ 在 $A$ 中的位置写成三维列向量
+\[
+  {}^A\mathbf p_P=
+  \begin{bmatrix}
+    x_P\\ y_P\\ z_P
+  \end{bmatrix}_{A}.
+\]
+本书用左上角标表示“在哪个坐标系中度量”，左下角标表示“哪个坐标系”。坐标系 $B$ 在 $A$ 中的姿态用旋转矩阵
+\[
+  {}^A_B\mathbf R=
+  \begin{bmatrix}
+    {}^A\hat{\mathbf x}_B & {}^A\hat{\mathbf y}_B & {}^A\hat{\mathbf z}_B
+  \end{bmatrix}
+\]
+表示：它的三列分别是 $B$ 的三个单位坐标轴在 $A$ 中的方向。旋转矩阵满足
+\[
+  ({}^A_B\mathbf R)^{\top}\,{}^A_B\mathbf R=\mathbf I,
+  \qquad
+  \det({}^A_B\mathbf R)=1.
+\]
+前一个条件说“坐标轴仍然互相垂直且长度为 1”，后一个条件排除了镜像反射，保证它描述的是旋转而不是翻转。
+
+\begin{definition}{右手坐标系}{05-01-right-hand}
+伸开右手，让拇指指向某个坐标轴的正方向，其余四指从该轴正方向看逆时针弯曲的方向，就是绕该轴的正旋转方向。本书采用与 ROS 2 一致的右手系；表达机器人本体的“前、左、上”时，通常取 $+x$ 向前、$+y$ 向左、$+z$ 向上。
+\end{definition}
+
+本书长度用米（m），角度在公式与程序内部用弧度（rad）；只在面向读者的说明中使用度（$^\circ$）。二者的换算为
+\[
+  \theta_{\mathrm{rad}}=\frac{\pi}{180}\,\theta_{\deg}.
+\]
+同一个几何角度可以有相差 $360^\circ$ 的多个数值；一个姿态也可以有多个等价的旋转表示。后面遇到“手臂角度明明一样、姿态却对不上”时，要先检查的正是单位、零位与表示约定。
+
+\subsection{齐次变换与链式合成}
+
+只用 $3\times3$ 旋转矩阵只能描述方向，不能把平移和旋转放在同一个矩阵乘法里。把两者拼成一个 $4\times4$ 的\textbf{齐次变换矩阵}（homogeneous transform），就能用同一种运算反复合成。
+
+\begin{definition}{齐次变换矩阵}{05-01-homogeneous-transform}
+坐标系 $B$ 相对 $A$ 的位姿可以写成
+\[
+  {}^A_B\mathbf T=
+  \begin{bmatrix}
+    {}^A_B\mathbf R & {}^A\mathbf p_B\\
+    \mathbf 0^{\top} & 1
+  \end{bmatrix},
+  \qquad
+  {}^A\mathbf p_B \text{ 是 }B\text{ 的原点在 }A\text{ 中的位置}.
+\]
+对任一点 $P$，记齐次坐标 $\tilde{\mathbf p}_P=(\mathbf p_P^{\top},1)^{\top}$，则
+\[
+  {}^A\tilde{\mathbf p}_P={}^A_B\mathbf T\,{}^B\tilde{\mathbf p}_P .
+\]
+\end{definition}
+
+下标要读成一句话：${}^A_B\mathbf T$ 是“坐标系 $B$ 相对 $A$ 的位姿”，它把 $B$ 中的坐标\textbf{变换到} $A$ 中。它的作用顺序是“先拿 $B$ 中的坐标，再左乘矩阵”，故有链式合成
+\begin{equation}
+  {}^A_C\mathbf T={}^A_B\mathbf T\,{}^B_C\mathbf T .
+  \label{eq:05-01-chain-transform}
+\end{equation}
+相邻的上下脚标 $B$ 正好消去。要从 $A$ 反换成 $B$，用逆变换
+\[
+  {}^B_A\mathbf T=\bigl({}^A_B\mathbf T\bigr)^{-1}
+  =
+  \begin{bmatrix}
+    ({}^A_B\mathbf R)^{\top} & -({}^A_B\mathbf R)^{\top}\,{}^A\mathbf p_B\\
+    \mathbf 0^{\top} & 1
+  \end{bmatrix}.
+\]
+注意最后一项不是“把平移向量直接加个负号”，而是要先旋转回 $B$ 的坐标方向；反向变换的平移与正向不同。
+
+旋转合成的次序不能随意交换。例如先绕 $z$ 转 $90^\circ$ 再绕 $y$ 转 $90^\circ$，与先绕 $y$ 再绕 $z$ 的结果不同：矩阵乘法不满足交换律。编写程序时应让每一步的脚标对应清楚：从世界系到末端的变换，从左到右正好是从“最外层父坐标系”到“最内层子坐标系”的乘法链。
+
+\begin{remark}
+一个容易出现单位错误的写法是把位置写成 $4$ 维而忘记最后一维是 1。齐次坐标的最后一维是为了让平移成为线性运算；若对点使用方向向量 $(\mathbf v^{\top},0)^{\top}$ 做变换，则平移部分不起作用，只保留旋转。区分“点”和“方向”在第 5.2 节解释 tf2 的几何语义时同样重要。
+\end{remark}
+
+\subsection{姿态的三种常用表示}
+
+位置总可以用三个数表示，姿态则没有唯一的三参数表示。ROS 2 的消息、TF 与机器人模型中最常见的是旋转矩阵、欧拉角与四元数三种表示；它们可以互相转换，但都有各自的约定。
+
+\paragraph{旋转矩阵}
+旋转矩阵是 $3\times3$ 矩阵，共 9 个数但只有 3 个独立自由度；它没有奇异点，最适合用来做坐标变换的推导与矩阵连乘。绕 $x,y,z$ 轴分别旋转 $\phi,\theta,\psi$ 的基本旋转矩阵为
+\begin{align}
+  \mathbf R_x(\phi)&=
+  \begin{bmatrix}
+    1&0&0\\ 0&\cos\phi&-\sin\phi\\ 0&\sin\phi&\cos\phi
+  \end{bmatrix},\notag\\
+  \mathbf R_y(\theta)&=
+  \begin{bmatrix}
+    \cos\theta&0&\sin\theta\\ 0&1&0\\ -\sin\theta&0&\cos\theta
+  \end{bmatrix},\label{eq:05-01-ry}\\
+  \mathbf R_z(\psi)&=
+  \begin{bmatrix}
+    \cos\psi&-\sin\psi&0\\ \sin\psi&\cos\psi&0\\ 0&0&1
+  \end{bmatrix}.\notag
+\end{align}
+由式~\eqref{eq:05-01-ry} 可见，绕 $+y$ 转动会把 $+x$ 轴转向 $-\mathbf z$ 方向；这与“抬头/低头”的日常说法是否一致，取决于工程角的正方向如何定义。Joule 0 的转台绕 $+z$ 转动，三个工作装置俯仰关节绕 $+y$ 转动，这是本章建立坐标系时区分 $z$ 与 $y$ 的原因。
+
+\paragraph{欧拉角}
+工程上也常用三个角表示姿态，例如偏航（yaw）、俯仰（pitch）、横滚（roll）。如果约定旋转顺序为“先绕本体 $x$ 轴 roll，再绕新 $y$ 轴 pitch，最后绕新 $z$ 轴 yaw”，则
+\[
+  {}^A_B\mathbf R=\mathbf R_z(\mathrm{yaw})\,
+  \mathbf R_y(\mathrm{pitch})\,\mathbf R_x(\mathrm{roll}).
+\]
+欧拉角只有三个数，直观、便于人读；但它依赖旋转顺序，而且当中间某个角接近 $\pm90^\circ$ 时会出现\textbf{万向节锁}（gimbal lock），两个转轴的效果变得相关，表示不再唯一。记录欧拉角时必须同时记录角和顺序，例如 “Z-Y-X，内旋，单位度”。只说“俯仰角是 $30^\circ$”往往不足以复现姿态。
+
+\paragraph{四元数}
+四元数用一个标量 $w$ 和三个矢量分量 $(x,y,z)$ 表示旋转：
+\[
+  q=(w,x,y,z),\qquad
+  w^2+x^2+y^2+z^2=1.
+\]
+绕单位轴 $\hat{\mathbf u}$ 旋转角 $\theta$ 的四元数为
+\[
+  q=\bigl(\cos\tfrac{\theta}{2},\ \hat{\mathbf u}\sin\tfrac{\theta}{2}\bigr).
+\]
+四元数没有欧拉角的万向节锁，计算量比 $3\times3$ 矩阵小，是 tf2 与 ROS 2 姿态消息的常用表示。注意三点：第一，$q$ 与 $-q$ 表示同一个旋转（双重覆盖）；第二，用于旋转的四元数应归一化；第三，ROS 2 的 \texttt{geometry\_msgs/msg/Quaternion} 和 tf2 的四元数按 \texttt{(x,y,z,w)} 存放，$w$ 是实部，不要按 $w$ 在前的顺序手工填写。对于绕 $+z$ 轴转 $\psi$ 的情况，按 ROS 的字段顺序应写
+\[
+  (x,y,z,w)=\bigl(0,0,\sin\tfrac{\psi}{2},\cos\tfrac{\psi}{2}\bigr).
+\]
+
+\begin{table}[htbp]
+  \centering
+  \caption{三种常用姿态表示的比较}
+  \label{tab:05-01-rotation-reps}
+  \small
+  \begin{tabularx}{\linewidth}{L{0.15\linewidth}L{0.17\linewidth}Y Y}
+    \toprule
+    表示 & 参数个数 & 适合做什么 & 注意点 \\
+    \midrule
+    旋转矩阵 & 9（约束后 3 个自由度） & 坐标变换、矩阵连乘、推导 & 冗余、占空间；由正交归一化保证合法旋转 \\
+    欧拉角 & 3 & 人读、调参、说明偏航/俯仰 & 依赖旋转顺序；存在万向节锁 \\
+    四元数 & 4（单位化；$q$ 与 $-q$ 同解） & ROS 2 消息、tf2 存储与插值 & 字段顺序 \texttt{(x,y,z,w)}；必须归一化 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\begin{note}
+三种表示之间可以互相转换，但\textbf{绝不要在欧拉角上逐个分量地做加减来代替旋转合成}。两个旋转的合成应当写成矩阵乘积或四元数乘法；要在界面中显示为欧拉角时，先完成合成，再一次性转换。tf2 提供了这些转换工具，第 5.2 节会用到。
+\end{note}
+
+\subsection{Joule 0 工作装置的连杆坐标系}
+
+Joule 0 的挖掘工作装置可以看成从底盘到属具的一条主运动链：\textbf{转台}（\texttt{turret\_link}）、\textbf{动臂}（俗称大臂，\texttt{boom\_link}）、\textbf{斗杆}（俗称小臂，\texttt{arm\_link}）和\textbf{挖斗或其他属具}（\texttt{bucket\_link}）。实际液压挖掘机通过液压缸和四连杆闭链驱动工作装置，同一姿态下并非只有四个独立的简单铰链；本节先约定用于位姿描述和可视化的\textbf{主链坐标系}，把每一级相对父级的关节变量称为 $q_{\mathrm{turret}},q_{\mathrm{boom}},q_{\mathrm{arm}},q_{\mathrm{bucket}}$。液压闭链的完整约束和属具更换的差异在后续仿真接口中处理。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.64\linewidth]{chapters/chapter05/images/ch05_s01_digital_twin_frames.png}
+  \caption{Joule 0 数字孪生中的 K5901 工作装置。图中的圆圈编号标出本章的 link 坐标系：① \texttt{world}、② \texttt{base\_link}、③ \texttt{turret\_link}、④ \texttt{boom\_link}、⑤ \texttt{arm\_link}、⑥ \texttt{bucket\_link}、⑦ \texttt{ee\_site}。数字孪生保留了液压缸和四连杆闭链；5.3 节为了把位姿传递讲清楚，只建立四关节串联教学模型}
+  \label{fig:05-01-excavator-frames}
+\end{figure}
+
+图~\ref{fig:05-01-excavator-frames} 在数字孪生截图上标出了本章使用的连杆坐标系，表~\ref{tab:05-01-joule0-frames} 给出对应约定。坐标系的命名与后续 URDF 的 link 名一一对应；每个关节坐标系的原点取在相应铰点（转动中心），$x$ 轴沿该连杆的参考方向，$y$ 轴沿俯仰铰链轴，$z$ 轴由右手定则确定。这样，TF 树中的每一条边就对应一个明确的父子关系和一个关节变量。
+
+\begin{table}[htbp]
+  \centering
+  \caption{Joule 0 工作装置坐标系约定（本章）}
+  \label{tab:05-01-joule0-frames}
+  \small
+  \begin{tabularx}{\linewidth}{L{0.14\linewidth}L{0.12\linewidth}L{0.21\linewidth}Y}
+    \toprule
+    坐标系 & 固连于 & 父坐标系与关节 & 原点、变量与说明 \\
+    \midrule
+    \texttt{world} & 地面 & 惯性系 & $x$ 前、$y$ 左、$z$ 上；原点取实验台的参考点 \\
+    \texttt{base\_link} & 底盘 & \texttt{world}（固定） & 原点在回转轴中心在底盘上的投影；本章不计履带运动 \\
+    \texttt{turret\_link} & 转台 & \texttt{base\_link}，绕 $+z$ & 原点在回转中心；$q_{\mathrm{turret}}$ 为俯视逆时针偏航角，$x_t$ 指向转台前方 \\
+    \texttt{boom\_link} & 动臂 & \texttt{turret\_link}，绕 $+y$ & 原点在动臂铰点 $O_b$；$q_{\mathrm{boom}}$ 按右手定则绕 $+y$ 转动 \\
+    \texttt{arm\_link} & 斗杆 & \texttt{boom\_link}，绕 $+y$ & 原点在斗杆铰点 $O_a$；$q_{\mathrm{arm}}$ 按右手定则绕 $+y$ 转动 \\
+    \texttt{bucket\_link} & 挖斗/属具 & \texttt{arm\_link}，绕 $+y$ & 原点在属具铰点 $O_k$；$q_{\mathrm{bucket}}$ 按右手定则绕 $+y$ 转动 \\
+    \texttt{ee\_site} & 属具末端 & \texttt{bucket\_link}，固定 & 无关节变量；作业工具参考点随属具类型定义 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+表中 \texttt{world} 到 \texttt{base\_link} 在本章视为固定，是为了集中讨论工作装置；履带底盘的运动可以在整条链的最左端再乘 ${}^{\mathrm{world}}_{\mathrm{base}}\mathbf T$，不需要改变工作装置的约定。类似的用法会出现在第 6.2 节的命名空间与第 7 章的仿真接口中。
+
+\paragraph{零位偏置与“语义角”}
+“绕 $+y$ 的右手转角”是几何上的相对旋转，而控制器接口中的角度往往是工程定义的\textbf{语义角}。两者不一定相等，还可能相差一个固定的零位偏置。以本课程的 Joule 0（K5901 工作装置）为例，平台给出的三个工作装置语义角为
+\begin{align*}
+  q_{\mathrm{boom}}
+    &=\operatorname{pitch}(\text{转台}\to\text{动臂})+0^\circ,\\
+  q_{\mathrm{arm}}
+    &=\operatorname{pitch}(\text{动臂}\to\text{斗杆})+90^\circ,\\
+  q_{\mathrm{bucket}}
+    &=\operatorname{pitch}(\text{斗杆}\to\text{挖斗})+20^\circ.
+\end{align*}
+这里的 $\operatorname{pitch}$ 是选定 body 坐标下、子刚体相对父刚体的俯仰角；$0^\circ,90^\circ,20^\circ$ 属于\textbf{语义角定义的一部分}。因此，“$q_{\mathrm{arm}}=0$”并不意味着动臂与斗杆的局部 $x$ 轴在同一直线上，更不能把偏置拿掉或重复相加。把工程读数映射到 URDF 关节变量时，通常写成
+\[
+  q^{\mathrm{sem}}_i=s_i\,q^{\mathrm{urdf}}_i+b_i \pmod{360^\circ},
+  \qquad s_i\in\{+1,-1\},
+\]
+其中符号 $s_i$ 与零位偏置 $b_i$ 由设备接口、装配零位和所选坐标方案共同确定。它们在标定表中给出，不能在程序里凭直觉猜一个。
+
+\subsection{从关节到末端：一个旋转合成算例}
+
+有了坐标系约定，最后可以回到本章开头的问题：给定各个关节变量，怎样求末端位姿？对于图~\ref{fig:05-01-excavator-frames} 的主链，忽略平移时，姿态部分的连乘就是
+\[
+  {}^{\mathrm{base}}_{\mathrm{bucket}}\mathbf R
+  ={}^{b}_{t}\mathbf R(q_{\mathrm{turret}})\;
+   {}^{t}_{b}\mathbf R(q_{\mathrm{boom}})\;
+   {}^{b}_{a}\mathbf R(q_{\mathrm{arm}})\;
+   {}^{a}_{k}\mathbf R(q_{\mathrm{bucket}}),
+\]
+其中每个 $\mathbf R$ 的具体形式由转动轴和零位决定；若保留各铰点的平移，则按式~\eqref{eq:05-01-chain-transform} 把每一级写成齐次变换矩阵再相乘。机器人模型中的连杆长度、铰点偏移和坐标轴方向，正是第 5.3 节 URDF 文件要逐一写清楚的内容。
+
+\begin{example}[转台与动臂的旋转合成]
+某时刻转台相对底盘绕 $+z$ 转过 $q_{\mathrm{turret}}=30^\circ$，动臂相对转台在 $x$--$z$ 平面内抬起 $20^\circ$；按绕 $+y$ 的右手定则，这一抬起对应 $q_{\mathrm{boom}}=-20^\circ$。动臂坐标系中沿 $+x_b$ 距离铰点 $0.50\,\mathrm m$ 处有一点 $P$，暂时忽略铰点平移与其他零位偏置。求 $P$ 在底盘坐标系中的位置。
+\end{example}
+
+\begin{solution}\quad
+先让位置向量经历动臂相对转台的旋转 $\mathbf R_y(-20^\circ)$，再经历转台的偏航 $\mathbf R_z(30^\circ)$。按“先右后左”的矩阵合成顺序：
+\[
+  {}^{\mathrm{base}}\mathbf p_P
+  =\mathbf R_z(30^\circ)\,\mathbf R_y(-20^\circ)
+   \begin{bmatrix}0.50\\0\\0\end{bmatrix}
+  =\mathbf R_z(30^\circ)
+   \begin{bmatrix}0.46985\\0\\0.17101\end{bmatrix}
+  =\begin{bmatrix}0.40690\\0.23492\\0.17101\end{bmatrix}\ \mathrm m .
+\]
+位置的确被抬高了：绕 $+y$ 的负角把 $+x$ 轴转向 $+z$；这也说明“绕 $y$ 转 $+20^\circ$”与“抬起 $20^\circ$”并不等价。如果误把两个旋转交换次序，算得
+$\mathbf R_y(-20^\circ)\mathbf R_z(30^\circ)(0.50,0,0)^{\top}\approx(0.40690,0.25000,0.14809)^{\top}\,\mathrm m$，结果不同。矩阵乘法不满足交换律，合成次序必须与坐标系链一致。
+\end{solution}
+
+\subsection{约定检查清单}
+
+在把一组角度交给仿真、RViz2 或真机之前，逐项检查下面的内容；它们会在第 5.2--5.5 节反复出现。
+
+\begin{enumerate}
+  \item \textbf{参考系和父级}：这个位姿或角度是相对于哪个坐标系说的？在 TF 树中它的父节点是谁？
+  \item \textbf{原点与轴向}：原点位于哪个铰点或几何点？三个轴指向哪里？是否符合右手系？
+  \item \textbf{正方向与零位}：正角绕哪个轴、按右手定则是哪个转向？零位偏置是多少？是否存在 $s_i=\pm1$ 的符号约定？
+  \item \textbf{单位与范围}：交出去的是弧度还是度？关节变量的可行范围是否按平台限位约束？
+  \item \textbf{版本与一致性}：使用的坐标方案（profile）、模型版本和参数指纹是否记录？语义角、TF、URDF 与 RViz2 显示是否引用同一套约定？
+\end{enumerate}
+
