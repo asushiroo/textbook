@@ -1,0 +1,406 @@
+\section{自定义消息与接口兼容性设计}
+\label{sec:04-03}
+\begingroup
+\tcbset{joule code panel/.append style={unbreakable}}
+
+小海龟停在窗口中央，记录程序连续写下三行相同的坐标。后来，同学告诉你，其中有一行是把先前的记录又发了一遍。该删哪一行？
+
+第 4.2 节中，我们用接收间隔判断数据是否中断，用存活性事件判断发布者是否按时声明存活。现在三条消息都按时送到了，发布者也一直存活。要找出重发的那条记录，得看看消息里还缺什么。
+
+\subsection{坐标相同，记录也相同吗}
+
+\paragraph{（1）分清接收次数和记录次数}
+想象一下，记录员在两张卡片上分别写下小海龟的位置，给它们编上 1 号和 2 号。把 1 号卡片复印一份，夹在两张卡片之间交给同学。同学拿到三张纸，却只有两次记录。即使小海龟没有动过，2 号卡片也应保留。
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\small,card/.style={draw=structurecolor,rounded corners=3pt,fill=structurecolor!4,minimum width=3.9cm,minimum height=1.55cm,align=center}]
+\foreach \x/\n/\t/\action in {0/1/1/保留第一条记录,4.9/1/1/跳过重复记录,9.8/2/2/保留第二条记录}{
+\node[card] at (\x,0) {编号 $\n$，时刻 $t_{\t}$\\[3pt]$(5.544,\,5.544)$};
+\node at (\x,-1.18) {\action};}
+\draw[->,>=stealth,thick] (2.02,0)--(2.87,0);
+\draw[->,>=stealth,thick] (6.92,0)--(7.77,0);
+\draw[thick,main] (2.99,.72)--(6.81,.72);
+\end{tikzpicture}
+\caption{三次接收对应两条记录，重发时保留原编号和记录时刻}
+\label{fig:04-03-replay}
+\end{figure}
+
+小海龟使用的 \code{turtlesim/msg/Pose} 包含位置、朝向和速度，里面没有记录编号。倘若在接收端给每条到达的消息依次编号，重发的消息也会领到一个新号。要得到图~\ref{fig:04-03-replay} 中的结果，应在第一次记录位姿时编号，并让编号随消息一起传递。
+
+\begin{definition}{消息接口}{04-03-message}
+消息接口规定通信双方交换一条消息时使用的字段名称、类型和排列顺序。在 ROS~2 中，可以用 \code{.msg} 文件描述这种结构。设计接口时，还要约定每个字段的含义、单位和取值规则，使发送方和接收方对同一个值作出一致的解释。
+\end{definition}
+
+\paragraph{（2）编号和时间戳各说明什么}
+编号告诉我们这是哪一次记录，时间戳可以用来计算两次记录相隔多久。本节把记录节点收到原始位姿、进入回调时读取的 ROS 时钟值记为 \code{recorded_at}。仿真器何时计算出这条位姿，原消息并未提供。即使两端时钟一致，也不能拿记录时刻代替仿真器生成位姿的时刻。
+
+\subsection{把一条位姿记录写成消息}
+
+\paragraph{（1）从需要回答的问题选择字段}
+轨迹记录程序只关心小海龟在什么时刻、位于何处、朝哪个方向，暂时用不到速度。因此保留位置与朝向，再加上时间和编号。打开工作空间 \code{ros2_ws} 下的 \code{src/pose_interfaces/msg/PoseSample.msg}，去掉注释后，文件只有五行。
+
+\begin{BookPanel}{MSG\quad 一条位姿记录的字段}{PoseSample.msg}
+\begin{lstlisting}[style=bookSource,language={}]
+builtin_interfaces/Time recorded_at
+uint64 seq
+float32 x
+float32 y
+float32 theta_rad
+\end{lstlisting}
+\end{BookPanel}
+
+每行左边是字段类型，右边是字段名。第一行复用已有的时间消息。其余四行使用基本类型，其中无符号整数用于编号，浮点数用于位置和朝向。表~\ref{tab:04-03-fields} 给出了两端需要共同遵守的约定。
+
+\begin{table}[H]
+\centering
+\caption{单只小海龟的位姿记录约定}
+\label{tab:04-03-fields}
+\begin{tabularx}{\linewidth}{L{.22\linewidth}L{.30\linewidth}Y}
+\toprule
+字段 & 写入规则 & 读取时注意什么\\
+\midrule
+\code{recorded_at} & 首次记录时写入，重发时原样保留 & 秒和纳秒共同组成一个时间值\\
+\code{seq} & 每轮记录从 1 开始，每只小海龟独立递增 & 只能在同一轮、同一来源内比较\\
+\code{x}、\code{y} & 原样复制仿真窗口坐标 & 向右为 $x$ 正方向，向上为 $y$ 正方向\\
+\code{theta_rad} & 按弧度记录朝向 & 从 $x$ 轴正方向起算，逆时针为正\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{（2）类型相同，读数为什么还会错}
+若两个程序都使用 \code{float32} 表示朝向，一个写入弧度，另一个直接把数值当成度数显示，消息仍然可以送达。小海龟初始朝向为零，这时两块显示屏碰巧都显示 $0^\circ$。换一个朝向就能看出差别。
+
+\begin{example}[怎样选一条能检验单位的记录]
+第二只小海龟的朝向设为 $1.57$ 弧度。甲显示 $1.6^\circ$，乙显示 $90.0^\circ$。哪一个读数符合约定？
+\end{example}
+\begin{solution}
+将弧度换算为角度，$1.57\times180/\pi\approx89.954^\circ$，保留一位小数得到 $90.0^\circ$。甲把弧度值直接取了一位小数。字段名中的 \code{_rad} 给出了单位提示，程序仍需在显示前完成换算。
+\end{solution}
+
+\subsection{增加第二只小海龟，旧程序怎么办}
+
+\paragraph{（1）两只小海龟都有 1 号记录}
+原来的话题 \code{/lab43/turtle1/sample} 只传递第一只小海龟的位姿，订阅者从话题名就能判断来源。现在要在同一个话题上记录两只小海龟，它们的第一条记录都叫 1 号。若仍然只比较编号，先到达的那一条就可能把另一条挤掉。
+
+可以为每只小海龟保留各自的话题。若希望一份记录文件同时容纳多个来源，消息本身就要能回答“这条记录属于谁”。本节选择后一种做法，另建 \code{NamedPose.msg}，把来源名称和原来的整条记录放在一起。
+
+\begin{BookPanel}{MSG\quad 用已有消息作为新消息的字段}{NamedPose.msg}
+\begin{lstlisting}[style=bookSource,language={}]
+string turtle_name
+PoseSample sample
+\end{lstlisting}
+\end{BookPanel}
+
+这两个消息定义在同一个接口包内，第二行可以直接写 \code{PoseSample}。原来的五个字段都放在 \code{sample} 内部。图~\ref{fig:04-03-types} 中，前两列的连线表示记录程序从原始位姿中选取哪些值，后两列的连线表示整条记录被嵌入新消息。
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\small,>=stealth]
+\foreach \x/\name/\title in {0/Pose/仿真器输出,5.15/PoseSample/单只位姿记录,10.3/NamedPose/带来源的记录}{
+ \draw[structurecolor,rounded corners=3pt,fill=structurecolor!3] (\x-1.95,-3.65) rectangle (\x+1.95,.52);
+ \node[text=structurecolor] at (\x,.1) {\textbf{\texttt{\name}}};
+ \draw[structurecolor!60] (\x-1.95,-.29)--(\x+1.95,-.29);
+ \node at (\x,-4.02) {\title};}
+\node[align=left,font=\footnotesize\ttfamily] at (0,-1.05) {x\\[2pt]y\\[2pt]theta};
+\node[align=center,font=\footnotesize\ttfamily,text=black!65] at (0,-2.78) {linear\_velocity\\[3pt]angular\_velocity};
+\draw[gray,dashed] (-1.76,-1.98)--(1.76,-1.98);
+\node[align=center,font=\footnotesize\ttfamily] at (5.15,-1.05) {x\\[2pt]y\\[2pt]theta\_rad};
+\node[align=center,font=\footnotesize\ttfamily,text=structurecolor] at (5.15,-2.78) {recorded\_at\\[3pt]seq};
+\draw[gray,dashed] (3.39,-1.98)--(6.91,-1.98);
+\draw[->,thick,structurecolor] (1.95,-1.05)--node[above,font=\footnotesize]{取值}(3.2,-1.05);
+\node[font=\footnotesize\ttfamily] at (10.3,-.88) {turtle\_name};
+\draw[structurecolor,rounded corners=2pt,fill=structurecolor!10] (8.65,-3.18) rectangle (11.95,-1.42);
+\node[align=center,font=\footnotesize\ttfamily] at (10.3,-2.3) {sample\\[5pt](PoseSample)};
+\draw[->,thick,structurecolor] (7.1,-2.3)--node[above,font=\footnotesize]{嵌入}(8.65,-2.3);
+\end{tikzpicture}
+\caption{三种消息的字段关系（按用途分组，字段顺序以消息定义为准）}
+\label{fig:04-03-types}
+\end{figure}
+
+试着沿图中的两条箭头找出朝向角。原消息里是 \code{pose.theta}，单只位姿记录里是 \code{sample.theta_rad}，带来源的消息里要写成 \code{msg.sample.theta_rad}。嵌套只增加了一层访问路径，角度单位仍是弧度。
+
+\paragraph{（2）为什么两条记录的编号都是 1}
+把两只小海龟的记录分别写在两张表上，每张表都从第 1 行开始编号。如果把两张表合到一起，只报“第 1 行”就找不到唯一的记录了。还要说明原来是哪一张表。
+
+\begin{table}[H]
+\centering
+\caption{同一轮记录中，两只小海龟各自的第一条位姿}
+\label{tab:04-03-key}
+\begin{tabularx}{\linewidth}{L{.21\linewidth}L{.13\linewidth}L{.3\linewidth}Y}
+\toprule
+来源 & 编号 & 位置 $(x,y)$ & 记录标识\\
+\midrule
+\code{turtle1} & 1 & $(5.544,5.544)$ & \code{(turtle1, 1)}\\
+\code{turtle2} & 1 & $(2.000,8.000)$ & \code{(turtle2, 1)}\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+在同一轮实验中，先用 \code{turtle_name} 选定来源，再用 \code{seq} 找到这个来源的第几条记录。若要同时显示两条轨迹，接收程序也应为每只小海龟分别保存上一次接受的编号。
+
+\paragraph{（3）保留旧话题，另设适配节点}
+直接在原消息中插入一个字符串，会改变消息结构。只更新发送程序时，仍使用原定义的接收程序未必能与它通信。为了让旧程序继续运行，本节保留原类型和原话题，给新消息另取话题名。适配节点从新话题读取消息，先判断来源，再取出内部的位姿记录。
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\small,box/.style={draw=structurecolor,rounded corners=3pt,fill=structurecolor!4,align=center,minimum height=1.12cm,minimum width=3.15cm},arr/.style={->,>=stealth,thick,structurecolor}]
+\node[box] (in) at (0,0) {新话题\\\texttt{NamedPose}};
+\node[box] (adapt) at (5.05,0) {适配节点\\检查来源};
+\node[box] (old) at (10.1,0) {旧话题\\\texttt{PoseSample}};
+\draw[arr] (in)--node[above]{两条}(adapt);
+\draw[arr] (adapt)--node[above]{一条}(old);
+\draw[arr] (adapt.south)--++(0,-.57) node[below]{\texttt{turtle2} 的记录不转发到旧话题};
+\node[above] at (10.1,.63) {只接收 \texttt{turtle1}};
+\end{tikzpicture}
+\caption{新话题接收两个来源，适配节点保持旧话题的单一来源约定}
+\label{fig:04-03-adapter}
+\end{figure}
+
+图~\ref{fig:04-03-adapter} 中，适配节点做了两件事。取出 \code{sample}，是为了给旧程序送去它能读取的类型。先检查 \code{turtle_name}，是为了保证送去的确实是第一只小海龟的位置。由此可以分两层检查接口兼容性。
+
+\begin{table}[H]
+\centering
+\caption{旧程序接入新系统时的两项检查}
+\label{tab:04-03-compat}
+\begin{tabularx}{\linewidth}{L{.19\linewidth}L{.36\linewidth}Y}
+\toprule
+检查层次 & 需要回答的问题 & 本例的验收方法\\
+\midrule
+结构兼容 & 旧程序能按原来的消息类型和字段层次读取吗？ & 保持旧话题使用 \code{PoseSample}，旧程序仍可直接读取 \code{msg.seq}\\
+语义兼容 & 读到的值仍表示原先约定的对象、单位和时刻吗？ & 核对来源为 \code{turtle1}，朝向仍用弧度，记录时刻与输入一致\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+即便两条记录都能被旧程序正确解码，把第二只小海龟的位置画进第一只的轨迹仍然是错误的。还有一种更隐蔽的情况：适配节点在转发时重填时间戳。这样一来，字段类型和坐标都没变，记录时间却变成了转发时间。
+
+\subsection{从消息定义到收发程序}
+
+\paragraph{（1）让构建工具生成两种消息类型}
+在 \code{ros2_ws/src} 下，\code{pose_interfaces} 负责定义消息，\code{pose_lab} 负责收发。构建工具根据 \code{.msg} 生成不同语言的接口。以 Python 为例，\code{from pose_interfaces.msg import PoseSample} 导入的就是生成的消息类。修改字段后要重新构建，并让收发两端加载同一版接口。
+
+\begin{BookPanel}{CMake\quad 登记两份消息定义及其依赖（节选）}{CMakeLists.txt}
+\begin{lstlisting}[style=bookSource,language={}]
+find_package(rosidl_default_generators REQUIRED)
+find_package(builtin_interfaces REQUIRED)
+rosidl_generate_interfaces(pose_interfaces
+  "msg/PoseSample.msg"
+  "msg/NamedPose.msg"
+  DEPENDENCIES builtin_interfaces
+)
+\end{lstlisting}
+\end{BookPanel}
+
+前两行找到接口生成工具和时间消息所属的包。生成命令列出本包的两份定义，最后用 \code{DEPENDENCIES} 指明引用的外部接口包。消息定义和程序分开后，新的订阅程序也可以单独依赖接口包。
+
+\paragraph{（2）什么时候给记录编号}
+在 \code{src/pose_lab/experiment.py} 中，函数 \code{record} 把仿真器发来的 \code{Pose} 转换为自定义消息。下面保留了回调和构造消息的关键语句。
+
+\begin{BookPanel}{Python\quad 在收到原始位姿时创建记录}{experiment.py}
+\begin{lstlisting}[style=bookSource]
+def record(node, pose, seq):
+    return PoseSample(
+        recorded_at=node.get_clock().now().to_msg(),
+        seq=seq, x=pose.x, y=pose.y, theta_rad=pose.theta)
+
+def on_pose(pose):
+    rows.append(record(self.source, pose, len(rows) + 1))
+\end{lstlisting}
+\end{BookPanel}
+
+每次调用 \code{capture} 采集一只小海龟的位姿时，局部列表 \code{rows} 为空。第一次回调得到编号 1，第二次得到编号 2。重发时直接发布列表里已有的消息。如果重发时再调用一次 \code{record} 并分配新编号，旧记录看起来就像刚刚产生的一样。
+
+\paragraph{（3）接收端怎样处理重复和迟到的记录}
+本例的旧程序只显示当前位姿，变量 \code{last_seq} 初值为 0。它只接受比上次保留的编号更大的记录。
+
+\begin{BookPanel}{Python\quad 旧程序只让编号向前推进（节选）}{experiment.py}
+\begin{lstlisting}[style=bookSource]
+if msg.seq <= self.last_seq:
+    report('skip', msg)
+    return
+self.last_seq = msg.seq
+report('keep', msg)
+\end{lstlisting}
+\end{BookPanel}
+
+等于上一个编号时，收到的是同一编号的记录。小于上一个编号时，可能只是消息来迟了。两种情况都不应让当前位置退回去。若任务是补齐一条历史轨迹，迟到的记录仍可能有用，这时就得按编号保存和排序。
+
+\paragraph{（4）先判断来源，再转换类型}
+新接口通过 \code{/lab43/named_pose} 同时传递两只小海龟的记录。适配节点的订阅端使用 \code{NamedPose}，发布端仍使用 \code{PoseSample}。转发逻辑只有两行。
+
+\begin{BookPanel}{Python\quad 保持旧程序对数据来源的约定}{experiment.py}
+\begin{lstlisting}[style=bookSource]
+if msg.turtle_name == 'turtle1':
+    out.publish(msg.sample)
+\end{lstlisting}
+\end{BookPanel}
+
+直接取出 \code{sample}，记录时刻、编号和朝向单位都保持不变。实验特意让第二只小海龟的 1 号记录先到。若漏掉第一行判断，旧程序会保留哪一条？先按到达顺序写下两次判断的结果，稍后与实验对照。
+
+\subsection{仿真实验：辨认重发记录，验证新旧接口}
+
+\paragraph{（1）构建功能包，查看消息定义}
+在配套代码项目根目录 \code{ros2_ws} 打开两个 Bash 终端。A 运行仿真器，B 运行实验程序。使用 Ubuntu 24.04 和 ROS~2 Jazzy 桌面版，两个终端都要加载环境。
+
+\begin{BookPanel}{终端 A、B\quad 设置本机通信}{Bash}
+\begin{lstlisting}[style=bookCommand]
+source /opt/ros/jazzy/setup.bash
+export ROS_DOMAIN_ID=51 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+unset ROS_STATIC_PEERS
+\end{lstlisting}
+\end{BookPanel}
+
+在 A 执行 \code{ros2 run turtlesim turtlesim_node}，确认窗口中央只有一只小海龟。保持 A 运行。先在 B 查看原始消息，再构建本节的两个包。
+
+\begin{BookPanel}{终端 B\quad 查看仿真器的原始消息}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 interface show turtlesim/msg/Pose
+\end{lstlisting}
+\end{BookPanel}
+
+检查输出中是否有编号和时间戳。对照图~\ref{fig:04-03-types}，指出接下来要保留的三个字段。
+
+\begin{BookPanel}{终端 B\quad 构建接口包和实验包，加载工作空间}{Bash}
+\begin{lstlisting}[style=bookCommand]
+colcon build --build-base "$(mktemp -d)" --packages-up-to pose_lab \
+  --cmake-args -DPython3_EXECUTABLE=/usr/bin/python3
+source install/local_setup.bash
+ros2 pkg executables pose_lab
+\end{lstlisting}
+\end{BookPanel}
+
+构建时，\code{--packages-up-to} 让工具先生成接口包，再构建依赖它的实验包。确认两个包都已成功构建，再加载工作空间。最后一行应列出 \code{pose_lab experiment}。在本次实验的中文路径下，接口生成工具曾报路径解析错误。这里用 \code{mktemp -d} 创建临时构建目录，只改变中间文件的位置，结果仍安装在工作空间的 \code{install} 下。
+
+\begin{BookPanel}{终端 B\quad 核对两种类型}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 interface show pose_interfaces/msg/PoseSample
+ros2 interface show pose_interfaces/msg/NamedPose
+\end{lstlisting}
+\end{BookPanel}
+
+第二条命令的输出会展开嵌套字段。下面略去注释。沿缩进往右读，看看 \code{seq} 和 \code{sec} 各属于哪一层。
+
+\begin{BookPanel}{输出\quad 展开后的带名称位姿消息}{终端}
+\begin{lstlisting}[style=bookOutput]
+string turtle_name
+PoseSample sample
+    builtin_interfaces/Time recorded_at
+        int32 sec
+        uint32 nanosec
+    uint64 seq
+    float32 x
+    float32 y
+    float32 theta_rad
+\end{lstlisting}
+\end{BookPanel}
+
+读取编号用 \code{msg.sample.seq}，读取时间戳的秒字段用 \code{msg.sample.recorded_at.sec}。如果直接读 \code{msg.seq}，就漏掉了中间的 \code{sample}。
+
+\paragraph{（2）重发第一条记录}
+保持小海龟静止。下面的程序先从仿真器接收两次位姿，再按“第一条、第一条、第二条”的顺序发布。发布和接收在同一个进程的两个节点中完成，程序结束后自动退出。
+
+\begin{BookPanel}{终端 B\quad 观察三次接收}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 run pose_lab experiment replay
+\end{lstlisting}
+\end{BookPanel}
+
+对照前两行的编号和时间戳，再比较第二行与第三行。每次运行的时间戳不同。
+
+\begin{BookPanel}{输出\quad 三条消息的处理结果}{终端}
+\begin{lstlisting}[style=bookOutput]
+keep seq=1 x=5.544 y=5.544 angle=0.0 deg t=1798182984.089185861
+skip seq=1 x=5.544 y=5.544 angle=0.0 deg t=1798182984.089185861
+keep seq=2 x=5.544 y=5.544 angle=0.0 deg t=1798182984.104321783
+\end{lstlisting}
+\end{BookPanel}
+
+三次坐标相同。第二行沿用了第一行的编号和时间戳，因此被跳过。第三行的编号变成 2，记录时刻也前进了。用两个不同的时间戳相减，可得
+\[
+ (104321783-89185861)\,\mathrm{ns}
+ =15135922\,\mathrm{ns}\approx15.14\,\mathrm{ms}.
+\]
+这里两个时间戳的秒字段相同，所以只需相减纳秒部分。第 4.1 节测得的平均接收频率约为 $62.5\,\mathrm{Hz}$，对应的平均间隔约为 $16\,\mathrm{ms}$。这里的 $15.14\,\mathrm{ms}$ 只取自相邻两次记录回调，单次间隔会有波动。两次读钟都发生在记录节点上，不能用这个差值计算网络传输延迟。
+
+\paragraph{（3）让第二只小海龟先发来记录}
+用仿真器的 \code{/spawn} 服务在窗口左上方创建第二只小海龟。令它朝向上方，便于同时核对来源和朝向单位。下一节将进一步讨论服务的请求和应答。
+
+\begin{BookPanel}{终端 B\quad 创建第二只小海龟}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 service call /spawn turtlesim/srv/Spawn \
+  "{x: 2.0, y: 8.0, theta: 1.57, name: 'turtle2'}"
+\end{lstlisting}
+\end{BookPanel}
+
+看到响应中的 \code{name='turtle2'} 后，对照图~\ref{fig:04-03-turtles} 核对位置和朝向。重复运行适配程序时，保留这两只小海龟即可，无须再次创建。
+
+\begin{figure}[H]
+\centering
+\begin{minipage}[c]{.43\linewidth}
+\includegraphics[width=\linewidth]{chapters/chapter04/images/ch04_s03_turtles.png}
+\end{minipage}\hspace{.04\linewidth}%
+\begin{minipage}[c]{.43\linewidth}
+\small
+\textbf{左上方的 \code{turtle2}}\par
+位置为 $(2,8)$，朝向约为 $90^\circ$。它的记录先到达适配节点。\par\medskip
+\textbf{中央的 \code{turtle1}}\par
+位置约为 $(5.544,5.544)$，朝向为 $0^\circ$。旧程序只应显示这只小海龟的位置。
+\end{minipage}
+\caption{在同一仿真窗口中用位置和朝向辨认两只小海龟}
+\label{fig:04-03-turtles}
+\end{figure}
+
+\begin{BookPanel}{终端 B\quad 检查适配节点转发了谁}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 run pose_lab experiment bridge
+\end{lstlisting}
+\end{BookPanel}
+
+前两行是适配节点收到的新消息，第三行是旧程序保留的记录。下面省略每行末尾的时间戳。
+
+\begin{BookPanel}{输出\quad 两个来源各发一条，旧程序只保留第一只小海龟的记录}{终端}
+\begin{lstlisting}[style=bookOutput]
+turtle2 seq=1 x=2.000 y=8.000 angle=90.0 deg
+turtle1 seq=1 x=5.544 y=5.544 angle=0.0 deg
+keep seq=1 x=5.544 y=5.544 angle=0.0 deg
+named=2 forwarded=1
+\end{lstlisting}
+\end{BookPanel}
+
+若把筛选条件写反，最后一行仍可能显示只转发了一条。请核对 \code{keep} 行的坐标、朝向和时间戳是否与 \code{turtle1} 完全相同。
+
+若等待约 5 秒后提示 \code{Timeout: check /turtle2/pose}，检查是否已创建名为 \code{turtle2} 的小海龟。完成后，在 A 按 \code{Ctrl+C} 关闭仿真器。
+
+\subsection{反例：两条消息都能读取，为什么位置却错了}
+
+在程序副本中去掉名称判断，两条消息都执行 \code{out.publish(msg.sample)}。等旧程序收到两条记录后再核对结果。下面是实测输出，省略了时间戳。
+
+\begin{BookPanel}{输出\quad 取消来源筛选后，旧程序保留了错误的位置}{终端}
+\begin{lstlisting}[style=bookOutput]
+keep seq=1 x=2.000 y=8.000 angle=90.0 deg
+skip seq=1 x=5.544 y=5.544 angle=0.0 deg
+\end{lstlisting}
+\end{BookPanel}
+
+为什么程序恰好把需要的那一条跳过了？把两次接收之前的 \code{last_seq} 写下来，逐行代入判断条件。
+
+\begin{table}[H]
+\centering
+\caption{去掉名称判断后，旧程序对两条记录的处理过程}
+\label{tab:04-03-failure}
+\begin{tabularx}{\linewidth}{L{.22\linewidth}L{.19\linewidth}L{.22\linewidth}Y}
+\toprule
+实际来源 & 接收前的编号 & 判断结果 & 保留下来的位置\\
+\midrule
+\code{turtle2} & 0 & $1>0$，保留 & $(2.000,8.000)$\\
+\code{turtle1} & 1 & $1\leq1$，跳过 & $(2.000,8.000)$\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+一旦去掉来源名称，旧程序就无法分辨两个 1 号。恢复筛选后重跑，保留的位置回到 $(5.544,5.544)$。两次试验中，旧程序都能读出字段，只有第二次读到的坐标属于正确的对象。
+
+\paragraph{思考}
+接收端已经保留到第 80 号，记录端单独重启后又从 1 开始。接收端会怎样处理？增加什么字段，才能区分新一轮记录和上一轮迟到的消息？
+\endgroup

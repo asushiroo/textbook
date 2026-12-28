@@ -21,6 +21,12 @@
 | IMG-05-03 | `book1-ros2-dev/chapters/chapter05/images/ch05_s03_rviz_model.png` | 虚拟机 ROS 2 Lyrical 中加载本章 Xacro 的 RViz2 简化教学模型截图 | 5.3 节图 5.3 | 2026-12-25 |
 | 02-05-a | book1-ros2-dev/chapters/chapter02/images/ch02_s05_joule0_joints.png | 依据作者提供的 Joule 0 侧视图重绘，标注四个关节的名称、ROS 标识符及铰点 O、P | 2.5 | 2026-12-28 |
 
+**仿真窗口截图**
+
+| 图片编号 | 仓库相对路径 | 内容描述 | 已引用位置 | 入库日期 |
+|---|---|---|---|---|
+| 04-03-a | book1-ros2-dev/chapters/chapter04/images/ch04_s03_turtles.png | 作者提供的 Jazzy 双海龟仿真截图（仅保留绘图区） | 4.3 | 2026-12-25 |
+
 ## 2. 待补拍 / 审阅占位图清单（`\missingfigure`）
 
 | 编号 | 目标路径（相对仓库根） | 拍摄 / 截图要求 | 所在小节 | 登记日期 | 状态 |
