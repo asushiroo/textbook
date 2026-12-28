@@ -19,6 +19,7 @@
 | IMG-05-01 | `book1-ros2-dev/chapters/chapter05/images/ch05_s01_digital_twin_frames.png` | 数字孪生 K5901 工作装置截图，叠加 ①–⑦ link 坐标系编号与图例；用户选定版本 | 5.1 节图 5.1 | 2026-12-25 |
 | IMG-05-02 | `book1-ros2-dev/chapters/chapter05/images/ch05_s02_tf_tree.png` | 虚拟机 ROS 2 Lyrical 中实际运行 5.2 节节点后，由 `tf2_tools view_frames` 生成的 TF 树 | 5.2 节图 5.2 | 2026-12-25 |
 | IMG-05-03 | `book1-ros2-dev/chapters/chapter05/images/ch05_s03_rviz_model.png` | 虚拟机 ROS 2 Lyrical 中加载本章 Xacro 的 RViz2 简化教学模型截图 | 5.3 节图 5.3 | 2026-12-25 |
+| 02-05-a | book1-ros2-dev/chapters/chapter02/images/ch02_s05_joule0_joints.png | 依据作者提供的 Joule 0 侧视图重绘，标注四个关节的名称、ROS 标识符及铰点 O、P | 2.5 | 2026-12-28 |
 
 ## 2. 待补拍 / 审阅占位图清单（`\missingfigure`）
 
