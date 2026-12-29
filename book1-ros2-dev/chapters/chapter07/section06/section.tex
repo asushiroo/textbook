@@ -1,0 +1,69 @@
+\section{本章综合实践：交付一份可以复查的动作记录}
+\label{sec:07-06}
+
+在第 7.1 节的清底算例中，齿尖压线的时刻是 $32.016\,\mathrm{s}$。如果只给同伴一份数据包，他能找出你选的那条关节记录吗？本次实践要交付一份能让他人独立复算的动作记录。
+
+\subsection{实验准备与环境核验}
+
+进入本章配套代码目录 \code{examples/ch07}，激活第 7.2 节建立的 Python 虚拟环境，准备好合成包 \code{demo07}。若尚未生成该包，先运行 \code{python make_demo.py demo07}。以下命令将关节记录导出到新文件，重复实验时请更换输出文件名。
+\begin{BookPanel}{终端\quad 核对教学包并导出动臂角}{Bash}
+\begin{lstlisting}[style=bookCommand]
+python audit.py demo07 review_20.csv --limit-ms 20
+\end{lstlisting}
+\end{BookPanel}
+先核对两路消息的数量。合成包中有 81 条关节状态和 4 条帧标记，共 85 条。导出的 CSV 每行对应一条关节状态，因此除去表头应有 81 行。帧标记只给出时刻与参考系，不包含图像。
+
+\subsection{分阶段实验步骤}
+
+两人一组，一人采集，一人复核。开始操作前，先逐项核对第 7.6.3 节中与本轮实验有关的安全要求。以下复算数值只适用于 \code{demo07} 和配套算例。
+
+\paragraph{任务一：录制动作，辨认两列时间}
+按第 7.2 节录制一次动臂滑块往返运动。具备真机采集条件时，由授权人员按实验室规程操作，学生只读记录已核验的状态话题。将原包、模型版本、话题清单和动作起止时刻一并归档。没有帧标记的记录只分析关节状态，不计算画面配对率。
+
+打开 \code{review_20.csv}，对消息头时刻和包内记录时刻分别作相邻差分。前者每次相差 $50\,\mathrm{ms}$，后者最短为 $18\,\mathrm{ms}$，最长为 $82\,\mathrm{ms}$。找到这两个间隔共用的那条记录，说明为什么不能据此判定编码器漏采。
+
+\paragraph{任务二：改变时间窗，复现话题错接}
+保持输入数据不变，只改配对容差。把下面两次运行结果与前面的 $20\,\mathrm{ms}$ 结果放在一起比较。
+\begin{BookPanel}{终端\quad 用同一组帧标记比较两种容差}{Bash}
+\begin{lstlisting}[style=bookCommand]
+python audit.py demo07 review_15.csv --limit-ms 15
+python audit.py demo07 review_25.csv --limit-ms 25
+\end{lstlisting}
+\end{BookPanel}
+容差依次取 15、20、25 毫秒时，4 条帧标记中分别有 2、3、4 条通过。请指出每次放宽容差后多接受了哪一帧，并写出它与最近关节样本的时间差。
+
+执行 \code{deactivate} 退出虚拟环境。按第 7.3 节先正常回放，再故意错接观察端，最后恢复原名重试。每轮都记录时钟是否推进、模型订阅的话题名和齿尖坐标是否更新。结束回放后关闭各终端中的实验节点。
+
+\paragraph{任务三：对齐轨迹，交换记录复算}
+回到 \code{examples/ch07}，按第 7.5 节的方法从 \code{review_20.csv} 提取五个时刻的动臂角，与 \code{sim_example.csv} 比较。核对均方根误差是否约为 $1.095\,\mathrm{mrad}$，最大绝对误差是否为 $2\,\mathrm{mrad}$。把时间原点向后移动 $1\,\mathrm{ms}$，另取文件名重试，记录程序在哪个采样点停止。
+
+交换原始记录和实验说明。复核人应能指出时间基准、保留的样本数和剔除理由。若使用现场与仿真记录，还须核对关节名称、单位、零位、时间源和坐标变换，确认两组数据可比后再计算误差。
+
+\par\noindent\begin{minipage}{\linewidth}
+\subsection{实验室安全检查清单}
+
+操作者与复核人逐项确认表~\ref{tab:07-06-safety-checklist}。只做离线计算的小组应注明未开展的环节，不勾选相应项目。
+
+\begin{safetychecktable}{回放与仿真切换前的双人检查清单}{tab:07-06-safety-checklist}
+1 & 采集前 & 确认设备授权、作业边界、急停责任人及只读话题 & \chkbox \\
+2 & 回放前 & 已断开真机通路，未批准的执行路径为 0 条，无驱动或跨域转发 & \chkbox \\
+3 & 选包时 & 核对包名、来源、时间范围和类型，只允许已审查的观察话题 & \chkbox \\
+4 & 播放时 & 检查实际发布者和订阅者，时钟唯一，旧指令与心跳不重发 & \chkbox \\
+5 & 切换时 & 结束播放器，清除上轮缓存，确认状态源和 TF 发布者不重复 & \chkbox \\
+6 & 离场前 & 终止演练节点，保存记录，确认不再发布回放数据与时钟 & \chkbox \\
+\end{safetychecktable}
+\end{minipage}\par
+
+\begin{ideologybox}[课程思政与工程素养：实测结果要能追溯到原始记录]
+如果本组只有滑块和教学包，下一组同学却根据报告认为真机接口已验收，就可能跳过最关键的核对工作。请在报告首页写明数据来自哪里、谁复核过、哪些结论仍缺实测依据。没有进行的实验应明确说明，不填一个看似合理的零。
+\end{ideologybox}
+
+\paragraph{怎样复核压线时的动臂角}
+压线时刻为 $32.016\,\mathrm{s}$，最近的动臂样本为 $32.000\,\mathrm{s}$ 的 $0.200\,\mathrm{rad}$。同伴却写下 $0.2016\,\mathrm{rad}$，他一定算错了吗？若假设动臂在相邻两次采样间匀速转动，按时间比例做线性插值，就会得到
+\[
+  0.200+\frac{16}{50}\,(0.205-0.200)=0.2016\,\mathrm{rad}.
+\]
+前一个数是选中的观测值，后一个数是带有运动假设的估计值。下章做项目验收时，交出原包、时间依据和计算方法，让另一组在离线电脑上独立复算。
+
+\paragraph{延伸阅读}
+时间源和回跳处理见 \href{https://design.ros2.org/articles/clock_and_time.html}{ROS~2 时钟设计说明}。录制与回放选项可查阅 \href{https://github.com/ros2/rosbag2/tree/jazzy}{rosbag2 的 Jazzy 分支}。控制器与资源接口见 \href{https://control.ros.org/jazzy/doc/getting_started/getting_started.html}{ros2\_control 框架介绍}和\href{https://control.ros.org/jazzy/doc/ros2_control/ros2controlcli/doc/userdoc.html}{命令行工具手册}。
