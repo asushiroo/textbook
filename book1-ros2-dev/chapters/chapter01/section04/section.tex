@@ -1,0 +1,88 @@
+\section{实验室安全规范、操作边界与工程伦理}
+\label{sec:01-04}
+
+\subsection{在桌面上给模型留出活动空间}
+
+把 Joule~0 放在实验桌上，旁边摆好电脑、鼠标和记录本。刚摆好时，铲斗离电脑还很远。等你坐下来，才发现鼠标线从履带前面绕过，记录本又放在了斗杆伸展开的位置。准备做第一次实验，你会先挪动哪几样东西？
+
+先把鼠标线理到电脑一侧，再把记录本移到伸手可及的地方。这样做还有一个好处：同伴记下读数时，不必把手从动臂下面伸过去。图~\ref{fig:01-04-desk} 画的是同一张实验桌，试着找出两种摆法的区别。
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\footnotesize,line cap=round,line join=round]
+\foreach \shiftx in {0,7.6}{
+  \begin{scope}[shift={(\shiftx,0)}]
+    \draw[draw=structurecolor!65,fill=structurecolor!2,rounded corners=3pt] (0,0) rectangle (7,4.6);
+    \draw[structurecolor,fill=white,rounded corners=1.5pt] (.33,2.27) rectangle (2.5,4.13);
+    \fill[structurecolor!12] (.46,3.12) rectangle (2.37,4.01);
+    \node at (1.41,3.57){电脑};
+    \foreach \y in {2.54,2.72,2.9}{\draw[structurecolor!55] (.59,\y)--(2.24,\y);}
+    \foreach \x in {4.05,5.27}{
+      \draw[draw=structurecolor,fill=structurecolor!18,rounded corners=3pt] (\x,2.35) rectangle ++(.39,1.71);
+    }
+    \draw[structurecolor,fill=white,thick] (4.86,3.29) circle (.61);
+    \node at (4.86,3.39){转台};
+    \draw[main,line width=3pt] (4.86,2.94)--(4.86,1.92)--(5.36,1.26);
+    \filldraw[draw=main,fill=main!15] (4.86,1.32)--(5.63,1.32)--(5.85,.87)--(5.05,.87)--cycle;
+    \node[anchor=west] at (5.78,1.5){铲斗};
+    \ifdim\shiftx pt=0pt
+      \draw[second,very thick] (2.5,3.25) .. controls (4.1,2.8) and (3.64,1.55) .. (4.68,1.66) .. controls (5.95,1.8) and (6.27,2.05) .. (6.39,2.66);
+      \draw[second,fill=white,rounded corners=4pt] (6.16,2.66) rectangle (6.62,3.48);
+      \node[second] at (3.37,1.53){鼠标线};
+      \node[draw=second,fill=white,minimum width=1.7cm,minimum height=.6cm] at (4.55,.46){记录本};
+      \node at (3.5,-.48){（a）线缆横穿工作装置下方};
+    \else
+      \draw[main,very thick] (2.5,3.25) .. controls (2.98,3.3) and (3.13,2.84) .. (3.13,2.42);
+      \draw[main,fill=white,rounded corners=4pt] (2.9,1.6) rectangle (3.36,2.42);
+      \node[draw=main,fill=white,minimum width=1.9cm,minimum height=1.06cm] at (1.41,1.03){记录本};
+      \node at (3.5,-.48){（b）线缆和记录本放在电脑一侧};
+    \fi
+  \end{scope}
+}
+\end{tikzpicture}
+\caption{桌面模型实验中的物品摆放示意（俯视图，不按比例）}
+\label{fig:01-04-desk}
+\end{figure}
+
+观察模型时，可以沿着上一节的主运动链检查一遍。先看履带有没有靠近桌沿，再看平台回转时后部会不会碰到水杯、电脑或线缆，最后看斗杆伸展、铲斗翻转时会不会碰到桌上的物品。只看铲斗现在停在哪里，容易漏掉平台后方的东西。
+
+\begin{safetybox}[操作提醒：先停稳，再整理桌面]
+模型运动时，手指不要靠近履带、连杆铰接处和铲斗下方。纸片掉到铲斗旁边或线缆被带动时，先按设备说明停止操作。确认模型停稳、不会意外动作后再整理。若连杆卡住或出现异常声响，请指导教师检查，不用手强扳，也不反复发送动作指令。
+\end{safetybox}
+
+\subsection{两个人看数据，谁在控制模型}
+
+两名同学都能在自己的电脑上看到动臂角度。甲负责操控，乙负责记录。现在两人想交换一下。甲关掉了角度窗口，乙就可以开始操作了吗？
+
+先回想第 1.1 节的接线图。显示程序只负责接收数据，关掉它，另一个程序仍能继续工作。同样，甲关掉显示窗口，也不能说明原来的操控程序已经停止发送指令。能收到状态、能发出指令和获准操控模型，是三件不同的事。
+
+\paragraph{做一次不通电的交接练习}
+在指导教师安排下，保持模型不通电。一人对照设备说明指认本次使用的模型和规定的停止方式，另一人查看桌面摆放。两人再用口头说明模拟一次交接：原操作人说明当前任务、模型状态和原控制程序是否已退出，接手人复述确认。若有一项说不清，就先把它查清楚，不靠试发指令判断哪台电脑正在控制模型。
+
+\begin{safetychecktable}{桌面模型实验前的检查清单}{tab:01-04-safety-checklist}
+1 & 模型摆放 & 桌面平稳，履带与桌沿留有余量，模型周围没有妨碍动作的物品 & \chkbox\\
+2 & 线缆与手位 & 线缆避开履带和工作装置，操作鼠标、记笔记时无需把手伸到连杆下方 & \chkbox\\
+3 & 操作分工 & 双方认准同一台模型，明确本轮由谁操作、谁观察记录 & \chkbox\\
+4 & 停止方式 & 能依据设备说明指出正常停止和紧急情况下应采取的措施 & \chkbox\\
+\end{safetychecktable}
+
+表~\ref{tab:01-04-safety-checklist} 中的最后一项可以通过指认和口述完成。若只做了这项练习，实验记录就写“已指认停止方式”。要写“停止功能已验证”，还需要相应的功能测试记录。
+
+\subsection{把观察到的现象写清楚}
+
+回到章首。两名同学重新做了一次纸面推演，分别写下了自己的判断。请你读一读下面两条记录，看看哪一条能让下一组同学接着查下去。
+
+\begin{quote}
+甲：关掉显示窗口后，动臂停止了。
+
+乙：关掉显示窗口后，文件中没有新增的角度记录。当时没有观察模型，也没有检查记录程序是否仍在运行。
+\end{quote}
+
+甲从文件里少了几行数据，推断出了机械部件的运动状态。乙把这两件事分开了。要检验甲的判断，需要另一份能够说明动臂实际运动情况的证据。要查清文件为什么不再增长，则应先看记录程序是否仍在运行，再查它从哪里取得数据。
+
+\begin{ideologybox}[课程思政与工程素养：给同伴留下一份能复查的记录]
+写实验报告时，可以把记录分成三栏：做了什么、看到了什么、还需要查什么。即使一次实验没有得到预想的结果，保留下来的操作顺序、原始读数和异常现象，仍能帮助下一位同学找到原因。
+\end{ideologybox}
+
+\paragraph{本章小结}
+一条动臂角度记录把本章的几个问题串了起来。读数要对应具体关节和观测时刻，程序之间要约定由谁发布、由谁接收，操作模型时还要明确谁负责发出指令。下一章我们将从开发机上的第一个终端开始，检查 ROS~2 环境，逐步找出这些程序和接口。
