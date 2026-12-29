@@ -1,0 +1,180 @@
+\section{机器人中间件演进与 ROS 2 设计哲学}
+\label{sec:01-01}
+
+\subsection{一个角度，两种接法}
+
+我们先在纸上搭一套最简单的监测系统。把负责读取动臂角度的程序记作甲，负责在屏幕上显示读数的程序记作乙，负责把读数写入文件的程序记作丙。现在有两种接法，如图~\ref{fig:01-01-path} 所示。假定三个程序可以分别退出，箭头表示数据从一个程序送往另一个程序。
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\small,>=Stealth]
+\node[block,text width=27mm] (a) at (0,0) {甲：采集角度};
+\node[block,text width=27mm] (b) at (5.1,0) {乙：显示并转发};
+\node[block,text width=27mm] (c) at (10.2,0) {丙：写入文件};
+\draw[flow] (a)--(b);
+\draw[flow] (b)--(c);
+\node at (5.1,-.93) {（a）记录程序从显示程序取数};
+\node[block,text width=27mm] (d) at (0,-2.75) {甲：采集角度};
+\node[topicbox,text width=27mm] (topic) at (5.1,-2.75) {动臂角度话题};
+\node[block,text width=27mm] (e) at (10.2,-2.05) {乙：显示读数};
+\node[block,text width=27mm] (f) at (10.2,-3.45) {丙：写入文件};
+\draw[flow] (d)--node[above]{发布}(topic);
+\draw[flow] (topic.east)--++(.94,0) |- (e.west);
+\draw[flow] (topic.east)--++(.94,0) |- (f.west);
+\fill[main] ([xshift=.94cm]topic.east) circle (1.7pt);
+\node at (5.1,-4.45) {（b）显示程序和记录程序分别订阅同一话题};
+\end{tikzpicture}
+\caption{同一组动臂角度数据的两种传递路径}
+\label{fig:01-01-path}
+\end{figure}
+
+用手遮住图（a）中的乙，再沿着箭头从甲往右看。甲仍在采集，丙也没有退出，可是丙已经没有途径拿到下一条读数。章首的现象就有了一个解释。换到图（b），再遮住乙，甲与丙之间仍有一条完整的路径。只要采集和通信正常，丙就能继续记录。
+
+再给小组添一项任务：在另一台电脑上画出动臂角度随时间变化的曲线。采用第二种接法时，绘图程序只需按已有约定接收数据。采集程序不用知道曲线画成什么颜色，也不用在每增加一名观察者时就改写一遍发送逻辑。
+
+\begin{definition}{机器人中间件}{01-01-middleware}
+机器人中间件是为机器人应用程序提供通信、数据交换和协作等公共功能的软件。它使各个程序可以通过约定的接口交换信息，并把查找通信对象、组织数据传输等共性工作交给公共软件处理。
+\end{definition}
+
+这里有一条容易忽略的界线。中间件可以帮助丙收到甲发来的数值，但丙写到文件中的究竟是角度、角速度，还是操作员给出的目标值，要由接口的设计者说清楚。
+
+\subsection{从直接调用到按接口协作}
+
+如果一个程序只需要把角度显示在窗口上，读取一次、显示一次，写成两个函数就够了。即使要保存文件，也可以再添一个写文件的函数。什么时候才值得把这些工作拆开呢？
+
+考虑一次很普通的修改。原来显示器接在设备旁边，现在操作员坐在远处的监控室里，采集程序仍在设备上运行。原来传给显示函数的一个数，得从一台计算机传到另一台。我们需要约定数据怎样编码、对方在哪里接收、连接中断后怎样发现对方重新上线。若录像、监控和诊断程序各写一套这样的代码，同一个通信问题就得解决好几遍。
+
+机器人操作系统（Robot Operating System，ROS）为这类工作提供了通信机制、开发工具和可复用的软件包。名字中虽有“操作系统”，本书仍然要在 Ubuntu 上运行 ROS~2 程序。文件管理、进程调度和网络设备管理由操作系统承担。开发者用 ROS~2 组织机器人应用，描述各部分如何交换消息。
+
+在 ROS~2 中，承担一项相对独立职责的计算单元称为\keypoint{节点}（Node）。节点可以用\keypoint{话题}（Topic）这一有名称的通道交换具有指定类型的\keypoint{消息}（Message）。图~\ref{fig:01-01-path}（b）中，甲创建发布者，乙与丙各自创建订阅者。图中的话题框用来标识通信关系，不代表另有一台负责转发和存档的计算机。
+
+\begin{table}[htbp]
+\centering\small
+\caption{为动臂监测任务约定一条状态消息}
+\label{tab:01-01-contract}
+\begin{tabularx}{\linewidth}{L{.19\linewidth}L{.32\linewidth}Y}
+\toprule
+要说明的问题 & 本例的约定 & 约定不清会怎样\\
+\midrule
+量的是谁 & 动臂关节，按名称识别 & 数据顺序变化后，可能读成斗杆角度\\
+量的是什么 & 关节位置，单位为弧度 & 把目标值当成反馈，会误判是否到位\\
+什么时候量的 & 使用采集端标记的观测时刻 & 网络排队会被误算进运动时间\\
+谁来保存 & 独立的记录节点负责写文件 & 关闭显示程序时，记录也可能随之中断\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+表~\ref{tab:01-01-contract} 是一份教学约定。读者可以先从最后一行往上看：如果让丙独立记录，丙就必须能从消息本身和接口说明中读懂前三行，而不能靠观察乙的窗口标题猜测数值含义。
+
+\begin{example}[数值相同，含义相同吗？]
+屏幕上显示动臂角度为 $0.20$，文件中也记着 $0.20$。一名同学说二者完全一致。你会先问他什么？
+\end{example}
+\begin{solution}
+先问两边记录的是不是同一次观测、同一个关节和同一种物理量，再核对单位、零位与正方向。若文件保存的是弧度，窗口以度为单位显示，在其余约定一致时，窗口应显示约 $0.20\times180/\pi=11.46$ 度。只比较数字，恰好会漏掉单位错误。
+\end{solution}
+
+\subsection{从 ROS 1 到 ROS 2，通信双方怎样找到彼此}
+
+把采集和记录拆成两个节点后，又有了一个问题。记录节点今天先启动，明天换到另一台电脑上启动，采集节点怎样找到它？在讨论消息怎样传送之前，我们先把\keypoint{发现}和\keypoint{传输}两件事分开。
+
+在 ROS~1 的典型话题通信中，发布节点和订阅节点向 ROS Master 登记。借助登记信息，订阅端可以获知发布端的地址，再与发布端协商建立连接。连接建立后，话题消息通常在两端之间直接传送。如果把 Master 画在每一条角度消息的必经路径上，就把登记信息和业务数据混在了一起。
+
+从 2007 年开始，ROS 开发团队为节点发现、消息定义、序列化和传输等环节编写了自己的软件。这里的序列化，就是按约定把一条消息转换成便于传输或存储的字节序列。随着应用扩展到多机器人协作、资源有限的嵌入式平台和通信质量变化的网络，开发者还需要解决不同设备如何加入系统、不同数据如何选择传输策略等问题。ROS~2 保留了节点、话题等熟悉的概念，重新设计了底层通信架构。2017 年 12 月，ROS~2 发布了 Ardent Apalone 版本。本册采用的 Jazzy Jalisco 是这一技术路线下的后续发行版。
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\footnotesize,>=Stealth]
+\node[block,minimum width=28mm] (m) at (3.1,2.25){ROS Master};
+\node[block,minimum width=22mm] (a) at (0,0){采集节点};
+\node[block,minimum width=22mm] (b) at (6.2,0){记录节点};
+\draw[<->,dashed,structurecolor,thick] (a.north)--(m.west);
+\draw[<->,dashed,structurecolor,thick] (b.north)--(m.east);
+\draw[flow] (a)--node[above]{角度消息}(b);
+\node at (3.1,-.93){（a）ROS~1 的典型话题通信};
+\node[block,minimum width=22mm] (c) at (0,-2.7){采集节点};
+\node[block,minimum width=22mm] (d) at (6.2,-2.7){记录节点};
+\draw[<->,dashed,structurecolor,thick] (c.north) -- ++(0,.42) -| (d.north);
+\draw[flow] (c)--node[above]{角度消息}(d);
+\node at (3.1,-3.63){（b）ROS~2 采用 DDS 分布式发现的情形};
+\draw[<->,dashed,thick,structurecolor] (8.85,-.3)--(10.2,-.3) node[right,text=black]{发现信息};
+\draw[flow] (8.85,-1.25)--(10.2,-1.25) node[right,text=black]{话题数据};
+\end{tikzpicture}
+\caption{节点发现与话题数据传输的区别。虚线只表示发现关系，省略了连接协商细节}
+\label{fig:01-01-discovery}
+\end{figure}
+
+图~\ref{fig:01-01-discovery}（b）给出了 ROS~2 使用数据分发服务（Data Distribution Service，DDS）的一种典型情形。在允许相互发现的网络和通信域内，中间件交换端点信息，发布者和订阅者据此寻找匹配对象。这个过程不需要 ROS~1 的 Master。具体发现方式随中间件及其配置而异，不能把图中的虚线当作所有网络都采用的固定连接方式。
+
+\paragraph{找到了发布者，为什么还收不到数据？}
+假设甲只提供尽力而为的传输，允许个别样本丢失。丙却要求可靠传输。即使两端已经发现对方，话题名称和消息类型也一致，在这个 DDS 示例中，甲提供的可靠性仍不能满足丙的请求，双方不会建立这一对数据连接。这样的传输要求属于服务质量（Quality of Service，QoS）策略。第 4 章会用命令行实验检查这类不匹配。
+
+\subsection{沿一条角度消息读懂 ROS 2 软件分层}
+
+假设采集节点用 C++ 编写，记录节点用 Python 编写。记录程序能直接读取采集程序里的一个 C++ 变量吗？对于运行在两台电脑上的节点，双方能共同依赖的是消息类型的定义。各自的客户端库把同一份定义交给不同语言的程序使用。
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\small]
+\foreach \x/\role/\lib in {0/采集节点/rclcpp,8/记录节点/rclpy}{
+ \node[block,minimum width=48mm] at (\x,0) {\role};
+ \node[block,minimum width=48mm] at (\x,-1.17) {客户端库 \texttt{\lib}};
+ \node[block,minimum width=48mm] at (\x,-2.34) {公共客户端层 \texttt{rcl}};
+ \node[topicbox,minimum width=48mm] at (\x,-3.51) {中间件接口 \texttt{rmw}};
+ \node[block,minimum width=48mm] at (\x,-4.68) {基于 DDS 的中间件实现};
+}
+\foreach \y in {0,-1.17,-2.34,-3.51}{
+ \draw[flow] (0,\y-.44)--(0,\y-.73);
+ \draw[flow] (8,\y-.73)--(8,\y-.44);
+}
+\draw[flow] (2.42,-4.68)--node[above,font=\footnotesize]{网络传输}(5.58,-4.68);
+\end{tikzpicture}
+\caption{跨进程传送动臂状态时的逻辑分层，以基于 DDS 的实现为例}
+\label{fig:01-01-stack}
+\end{figure}
+
+沿图~\ref{fig:01-01-stack} 左侧向下看。采集节点调用 C++ 客户端库 \code{rclcpp} 的发布接口。客户端库通过公共的 C 语言客户端层 \code{rcl} 使用中间件接口 \code{rmw}。接口下面的具体实现承担与底层通信系统交互的工作。到了右侧，记录节点通过 Python 客户端库 \code{rclpy} 注册的回调取得消息。
+
+这几层解决的问题各不相同。若记录文件中的角度单位写错，先检查记录程序的换算。若两台电脑上各自运行正常，放到一起却发现不了对方，应先查网络和发现配置。把分层图用在排障上，比单独记住四个英文缩写更有用。
+
+\paragraph{一个节点必须占用一个进程吗？}
+节点划分职责，进程组织程序的运行。一个进程可以容纳多个节点。要是图（b）中的乙和丙共用一个进程，关掉窗口时整个进程退出，丙还能继续记录吗？
+
+\subsection{动手推演：记录为什么中断}
+
+\lab 无需连接设备。三人一组，分别扮演采集、显示和记录节点。采集者在三张纸条上依次写下表~\ref{tab:01-01-samples} 中的一行，保留原件，按图~\ref{fig:01-01-path} 的箭头给下游各传一份副本。每传完一张，记录者就在自己的表上写下一行。约定消息即时送达、没有丢失，退出的角色不再收发数据。
+
+\begin{table}[htbp]
+\centering\small
+\caption{动臂监测的三次模拟观测}
+\label{tab:01-01-samples}
+\begin{tabularx}{.92\linewidth}{C{.18\linewidth}C{.24\linewidth}C{.21\linewidth}Y}
+\toprule
+样本编号 & 观测时刻 / s & 动臂角 / rad & 采集者的操作\\
+\midrule
+1 & 0.00 & 0.20 & 同时启动三个角色\\
+2 & 0.10 & 0.21 & 传递后让显示者退出\\
+3 & 0.20 & 0.21 & 继续采集并发送\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+先按图（a）做一轮，再按图（b）重做。第三张纸条上的角度与第二张相同。若只读文件最后一行的角度，能分辨两次实验吗？
+
+\checkresult 两份记录最后的角度都是 $0.21\,\mathrm{rad}$。第一份只有两行，最后的观测时刻为 $0.10\,\mathrm{s}$；第二份有三行，最后的观测时刻为 $0.20\,\mathrm{s}$。判断记录有没有继续，要查样本编号或观测时刻。把显示值停在最后一个数字上，不能说明采集仍在继续。
+
+\paragraph{再改变一个条件}
+保持图（b）的接法，让乙和丙共用一张写有“进程”的座位卡。第二张纸条传完后，第一次只让乙停止显示，第二次则收回整张座位卡，要求卡上的两名同学同时退出。甲始终继续发送。两次实验中，丙收到第三张纸条了吗？
+
+第一次，丙仍能记录第三条；第二次，丙随进程一起退出。同样是曲线中断，排查的第一步是看丙是否仍在运行。若在运行，沿订阅关系查上游；若已退出，先查进程为何结束。
+
+\paragraph{思考与练习}
+\begin{enumerate}
+\item 在第二种接法中，若记录程序退出而采集和显示仍在运行，显示窗口能否继续更新？此时怎样查明记录文件已经停止增长？
+\item 若采集、显示和记录都在运行，文件里却只有前两条数据，你能直接断定发布者和订阅者的 QoS 不匹配吗？请结合已经收到的两条数据说明理由。
+\item 现在给系统加一个越界提示节点。请在图（b）中画出它接收状态的路径，再说明该节点是否需要取得设备的控制权。
+\end{enumerate}
+
+\paragraph{延伸阅读}
+参阅 ROS 设计文档 \href{https://design.ros2.org/articles/why_ros2.html}{Why ROS 2?}、\href{https://design.ros2.org/articles/ros_on_dds.html}{ROS on DDS} 与 \href{https://design.ros2.org/articles/ros_middleware_interface.html}{ROS 2 middleware interface}。
+
+在矿山现场，操作员关心当前姿态，维护人员要复查动作过程。下一节从这两种需求出发，看看工程机械怎样把作业现场的信息送到远处的监控室。
