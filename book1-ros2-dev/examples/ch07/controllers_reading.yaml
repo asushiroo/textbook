@@ -1,0 +1,11 @@
+# Offline reading example only, not a device parameter file.
+controller_manager:
+  ros__parameters:
+    update_rate: 100
+    joint_state_broadcaster:
+      type: joint_state_broadcaster/JointStateBroadcaster
+    boom_velocity:
+      type: velocity_controllers/JointGroupVelocityController
+boom_velocity:
+  ros__parameters:
+    joints: [boom_joint]

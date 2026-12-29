@@ -1,0 +1,13 @@
+<robot name="teaching">
+<link name="base"/><link name="arm"/>
+<joint name="boom_joint" type="revolute">
+<parent link="base"/><child link="arm"/><axis xyz="0 1 0"/>
+<limit lower="-1" upper="1" effort="1" velocity="1"/>
+</joint>
+<ros2_control name="TeachingMock" type="system">
+<hardware><plugin>mock_components/GenericSystem</plugin></hardware>
+<joint name="boom_joint">
+<command_interface name="velocity"/>
+<state_interface name="position"><param name="initial_value">0.2</param></state_interface>
+<state_interface name="velocity"/>
+</joint></ros2_control></robot>
