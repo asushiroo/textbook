@@ -1,0 +1,340 @@
+\section{现成 MuJoCo-ROS 2 仿真环境接入与虚实接口一致性验证（只用不建）}
+\label{sec:07-05}
+
+\subsection{MuJoCo 物理仿真引擎简介}
+
+设想在第 5 章的模型下方画一块固定平板。现在用滑块放低动臂，让图中的齿尖恰好与板面相接。再把滑块往前拖一点，齿尖会停在板面上，还是会穿过去？
+
+先想一想，滑块给出的究竟是什么。它直接给出了一个新的关节角。只要这组角度对应的齿尖位置在板面以下，按角度绘制的模型就可能穿过平板。若换一个问法：“动臂受到驱动力矩，齿尖又顶着平板，下一刻动臂还能转过多大角度？”我们就得把平板对铲斗的作用也算进去。
+
+\keypoint{MuJoCo} 的名称来自英文 Multi-Joint dynamics with Contact，意为考虑接触的多关节动力学。它是一种物理仿真引擎。动臂、斗杆和铲斗由关节连在一起，铲斗受到的外力会影响整条工作装置的运动。MuJoCo 根据模型、当前运动状态和输入，计算这些部件在重力、驱动力和约束共同作用下的运动。
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\footnotesize,>=Stealth]
+  \foreach \dx/\lift/\captext in {0/0.65/齿尖悬空,7.55/0/齿尖接触平板}{
+    \begin{scope}[shift={(\dx,0)}]
+      \fill[structurecolor!10] (0,-.23) rectangle (6.7,0);
+      \draw[structurecolor,thick] (0,0)--(6.7,0);
+      \foreach \xx in {.25,.65,...,6.5}{\draw[structurecolor!45] (\xx,0)--++(-.19,-.2);}
+      \begin{scope}[yshift=\lift cm]
+        \draw[fill=structurecolor!12,draw=structurecolor,thick]
+         (1.2,2.65)--(1.66,2.83)--(3.37,1.31)--(3.03,1.04)--cycle;
+        \draw[fill=main!18,draw=main,very thick,line join=round]
+         (3.19,1.20)--(3.87,1.24) .. controls (4.85,1.12) and (4.7,.18) ..
+         (3.99,.10)--(2.75,0)--(3.26,.38)--(3.56,.75)--cycle;
+        \draw[fill=white,draw=structurecolor,thick] (3.19,1.20) circle (.10);
+        \draw[structurecolor] (2.25,2.05)--(1.47,1.58)--(.65,1.58) node[above right]{斗杆};
+        \draw[main] (4.38,.73)--(5.0,1.16)--(5.95,1.16) node[above left]{铲斗};
+        \fill[second] (2.75,0) circle(2pt);
+      \end{scope}
+      \node[structurecolor,font=\small\bfseries] at (3.35,-.65){\captext};
+    \end{scope}
+  }
+  \draw[<->,second,thick] (2.42,.02)--(2.42,.63) node[midway,left]{间隙};
+  \draw[->,safetyred,very thick] (10.30,.02)--(10.30,1.05);
+  \node[anchor=east,safetyred] at (10.23,.58){法向力};
+\end{tikzpicture}
+\caption{铲斗与固定平板的两种状态。右图只画出平板对齿尖的法向力}
+\label{fig:07-05-contact}
+\end{figure}
+
+图~\ref{fig:07-05-contact} 左侧，齿尖与平板有间隙，平板还没有托住铲斗。右侧，若驱动仍使齿尖压向板面，平板就会给齿尖一个向上的作用力。若齿尖还有沿板面滑动的趋势，还要考虑摩擦。图中为便于观察，只画了工作装置末端。
+
+\paragraph{按一次单步，仿真器做了什么}
+先看某一时刻的关节位置和速度。要推进一个时间步，仿真器先根据当前姿态检查哪些物体可能接触，再结合驱动和约束求出加速度，最后通过数值积分更新运动状态。刚得到的状态又成为下一步的起点。MuJoCo 把这种推进操作封装在 \code{mj_step} 中。在本节的观察实验中，我们读取状态，无需自行编写物理求解程序。
+
+这里容易产生一个误解：只要画面上画了一块平板，铲斗就一定能得到支撑。实际要看平板和铲斗是否都参与碰撞检测、两者是否允许接触。MuJoCo 采用软接触模型，求解时允许接触约束有一定偏差，因而接触处可能出现少量几何重叠。要核实接触，应查模型提供的接触记录或受力信息。只看两幅图中齿尖的位置，读不出接触力的大小。
+
+\subsection{RViz2 与 MuJoCo 的功能区别}
+
+RViz2 和 MuJoCo 窗口里的铲斗看上去可能一模一样。画出这一帧时，关节角是从外部收到的，还是根据上一时刻的状态算出来的？
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\footnotesize]
+  \node[anchor=west,structurecolor,font=\small\bfseries] at (-1.8,.92){给定关节角，查看齿尖在哪里};
+  \node[block,text width=31mm] (q) at (0,0){已有的关节位置\\$q_k$};
+  \node[block,text width=39mm] (fk) at (5.15,0){依据机器人模型\\计算各连杆的位姿};
+  \node[topicbox,text width=32mm] (v) at (10.3,0){RViz2\\显示这组位姿};
+  \draw[flow] (q)--(fk);
+  \draw[flow] (fk)--node[above]{TF}(v);
+  \node[anchor=west,structurecolor,font=\small\bfseries] at (-1.8,-1.25){给定状态和输入，求下一步怎样运动};
+  \node[block,text width=31mm] (x) at (0,-2.2){位置、速度\\以及驱动输入};
+  \node[block,text width=39mm] (mj) at (5.15,-2.2){MuJoCo\\求解动力学并积分};
+  \node[topicbox,text width=32mm] (n) at (10.3,-2.2){新的位置和速度\\$q_{k+1},\,v_{k+1}$};
+  \draw[flow] (x)--(mj);
+  \draw[flow] (mj)--(n);
+  \draw[ctrlflow] (n.south)--++(0,-.55)-| (x.south);
+  \node[fill=white,text=second] at (5.15,-3.22) {下一步的初始状态};
+\end{tikzpicture}
+\caption{上图由已知关节角重建姿态，下图由当前状态推进运动。下标 $k$ 表示仿真步序号}
+\label{fig:07-05-display}
+\end{figure}
+
+沿图~\ref{fig:07-05-display} 上面一行看，第 5 章的 \code{robot_state_publisher} 读入关节位置和机器人模型，计算连杆之间的坐标变换。RViz2 根据这些变换显示模型。若把录好的同一组关节角再送一遍，在模型和参考系不变的条件下，就会重现相同的姿态。
+
+再看下面一行。假设铲斗在两次演练中都从同一姿态出发，第一次静止，第二次仍在向下运动。两次的起始画面可以完全相同，但即便此后驱动输入相同，齿尖也可能在不同的时刻碰到平板。区别就在于初速度。对第 7.2 节的教学包做检查，能找到位置数组，速度数组却是空的。空数组表示没有提供速度，不能据此认定关节静止。
+
+\lab 不打开仿真器也能核对这一点。回到第 7.2 节导出的 \code{boom.csv}，找出观测时刻为 $31.950\,\mathrm{s}$ 和 $32.000\,\mathrm{s}$ 的两行。用前后两个位置估计这段时间内的平均角速度：
+\[
+ \bar{\omega}=\frac{0.200-0.195}{32.000-31.950}
+             =0.100\,\mathrm{rad/s}.
+\]
+若误用两条记录抵达的时间，分母就变成 $0.082\,\mathrm{s}$，结果约为 $0.061\,\mathrm{rad/s}$。同一组角度会给出两个不同的速度估计。即便选对了时间列，区间平均值也不能直接当成碰撞瞬间的速度。
+
+\subsection{MuJoCo 与 ROS 2 的通信架构}
+
+现在我们已经有了仿真算出的新关节角。第 5 章的监测节点运行在 ROS~2 中，它怎么知道仿真器已经算完了一步？
+
+图中用一段\keypoint{桥接程序}连接物理引擎和 ROS~2。它从仿真状态中选出教学模型需要的关节，按名称、单位和方向整理数据，填好时间戳，再发布为 ROS~2 消息。在采用仿真时钟的系统中，桥接层还要把仿真时刻交给使用这只钟的节点。图~\ref{fig:07-05-bridge} 只画出本次实验需要的观察路径。
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\footnotesize]
+  \node[block,text width=24mm,minimum height=25mm] (engine) at (0,0){MuJoCo\\[3pt]关节状态\\仿真时刻};
+  \node[block,text width=26mm,minimum height=25mm] (bridge) at (3.8,0){状态桥接\\[3pt]关节映射\\消息封装};
+  \node[topicbox,text width=27mm] (joints) at (7.85,.82){关节状态\\\texttt{JointState}};
+  \node[topicbox,text width=27mm] (clock) at (7.85,-.82){仿真时钟\\\texttt{/clock}};
+  \node[block,text width=25mm,minimum height=25mm] (ros) at (11.8,0){ROS~2 观察端\\[3pt]模型与 TF\\齿尖监测};
+  \draw[flow] ([yshift=8.2mm]engine.east)--([yshift=8.2mm]bridge.west);
+  \draw[ctrlflow,dashed] ([yshift=-8.2mm]engine.east)--([yshift=-8.2mm]bridge.west);
+  \draw[flow] ([yshift=8.2mm]bridge.east)--(joints.west);
+  \draw[flow] (joints.east)--([yshift=8.2mm]ros.west);
+  \draw[ctrlflow,dashed] ([yshift=-8.2mm]bridge.east)--(clock.west);
+  \draw[ctrlflow,dashed] (clock.east)--([yshift=-8.2mm]ros.west);
+\end{tikzpicture}
+\caption{采用仿真时钟时的只读桥接示意。实线传递状态，虚线传递时间}
+\label{fig:07-05-bridge}
+\end{figure}
+
+沿实线检查，先看桥接程序发出的 \code{name} 和 \code{position} 是否一一对应，再看 \code{header.stamp} 属于哪一个仿真时刻。沿虚线检查，先确认只有一个时钟源，再查观察节点是否启用了 \code{use_sim_time}。消息头标明“这条状态属于何时”，而 \code{/clock} 告诉节点“现在仿真走到了何时”。收到一条时钟消息，并不意味着一定收到了一条新的关节状态。
+
+\par\smallskip\noindent\begin{minipage}{\linewidth}
+\begin{example}[每仿真秒计算 500 步，为什么只收到 25 条状态？]
+假设仿真步长为 $2\,\mathrm{ms}$，桥接程序每完成 10 步发布一次状态。若现实中经过 $1\,\mathrm{s}$，仿真时钟只推进了 $0.5\,\mathrm{s}$，观察端在这段时间内大约能收到多少条状态？
+\end{example}
+\begin{solution}
+按仿真时间计算，每秒有 $1/0.002=500$ 个物理步。每 10 步取一次状态，两条状态的时间戳相差 $20\,\mathrm{ms}$，每仿真秒发布 50 条。现实中的这一秒只走完了 250 步，因此在没有丢失、忽略窗口边界的条件下，约收到 25 条。先比较两只钟走过的时长，再判断桥接程序有没有漏发。
+\end{solution}
+\end{minipage}\par\smallskip
+
+观察端只订阅状态和时钟，不向执行机构发送目标。图中的两条路径可以分开检查。若时钟能推进而关节角始终不变，先查状态消息的时间戳及数值。若能读到新角度却查不到对应时刻的变换，再核对节点的时间源。有关物理步的计算可查阅 \href{https://mujoco.readthedocs.io/en/stable/programming/simulation.html}{MuJoCo 仿真文档}。
+
+\subsection{接入前先核对状态源}
+
+在第 7.3 节，播放器把昨天的关节位置送给模型。假如现在拔掉这根“状态线”，换成 MuJoCo 在每个仿真时刻算出的关节位置，第 5 章的齿尖监测程序要改几行？
+
+先不要急着打开 Python 文件。检查 \code{bucket_tip_monitor.py} 会发现，它向 \code{tf2} 查询的是 \code{bucket_tip} 到 \code{sandpit_frame} 的变换，并没有调用任何真机驱动函数。只要上游持续提供含义正确的关节状态和同一套坐标关系，这段查询代码就可以保持原样。
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\footnotesize]
+  \node[block,text width=29mm] (r) at (0,1.25) {真机采集包\\隔离后回放};
+  \node[block,text width=29mm] (s) at (0,-1.25) {现成 MuJoCo\\状态桥接程序};
+  \node[topicbox,text width=31mm] (entry) at (4.55,0) {只选一个状态源\\名称、单位、时钟};
+  \node[block,text width=34mm] (tf) at (9,0) {模型和变换树\\{\scriptsize\texttt{robot\_state\_publisher}}};
+  \node[topicbox,text width=22mm] (end) at (12.8,0) {RViz2\\齿尖监测};
+  \draw[flow] (r.east) -- ++(.7,0) |- ([yshift=2mm]entry.west);
+  \draw[flow] (s.east) -- ++(.7,0) |- ([yshift=-2mm]entry.west);
+  \draw[flow] (entry)--(tf);
+  \draw[flow] (tf)--(end);
+  \node[above,text=structurecolor] at (8.8,.92) {两轮复用同一份教学模型和观察程序};
+  \node[below,text=second] at (8.8,-.92) {切换前退出前一轮，清空时钟与变换缓存};
+\end{tikzpicture}
+\caption{分两轮接入状态源。两条输入线表示备选连接，不同时接通}
+\label{fig:07-05-switch}
+\end{figure}
+
+图~\ref{fig:07-05-switch} 左侧的两种来源有一个根本区别。播放器沿记录时间轴重新发布已有状态；仿真器则从自身初始条件出发推进物理状态。把一段位置记录画到模型上，只能说明这段姿态能被显示。要检验仿真的响应，还需给出相同任务、初始状态和可比的输入条件。
+
+本节从已有 ROS~2 状态接口开始。下列查询适用于已在隔离环境中运行并提供关节状态的仿真后端。若只用 \code{demo07}，可以练习状态核对和误差计算，结论仅限于回放数据。
+
+\paragraph{第一步：保留一份回放基准}
+按第 7.3 节复查一次状态包，记录第一条有效状态的关节集合、模型版本、时钟来源和齿尖参考系。保留原始包及导出文件。停止播放器和观察端，关闭这一轮的终端。若使用的是 \code{demo07}，就在记录表的来源一栏写“合成”。
+
+\paragraph{第二步：检查仿真端点}
+使用与仿真桥相同的隔离通信域，保持真机连接断开，不同时运行播放器或滑块。先列出节点和话题。若该环境使用仿真时钟，继续查第三项。
+
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{终端\quad 核对节点、话题与时钟源}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 node list
+ros2 topic list -t
+ros2 topic info /clock -v
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+
+先找出发布 \code{sensor_msgs/msg/JointState} 的状态话题，再核对它的发布节点。若采用仿真时间，检查 \code{/clock} 的唯一来源。仅发现发布者还不能证明时间在推进，需比较连续的时钟值。
+
+\lab 把上一步确认的状态话题全名输入变量 \code{S}。输入名称后，依次查端点、单帧内容和到达频率。最后一项统计几个窗口后按 Ctrl+C。
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{终端\quad 核查状态话题及接收频率}{Bash}
+\begin{lstlisting}[style=bookCommand]
+read -r -p "Verified state topic: " S
+ros2 topic info "$S" -v
+ros2 topic echo "$S" --once
+ros2 topic hz "$S"
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+
+若是位置数组，先逐项核对名称和单位。四个关节名与教学模型一致、转动量均为弧度、方向和零位相同，才可直接重映射。若反馈为角度制或推杆长度，先核实换算关系，不直接接到模型。改名不会把毫米变成弧度。
+
+\begin{table}[htbp]
+\centering\small
+\caption{把“话题能接收”细分成可逐项核验的条件}
+\label{tab:07-05-contract}
+\begin{tabularx}{\linewidth}{L{0.13\linewidth}YY}
+\toprule
+核验项 & 观察端所需条件 & 不相符时如何处理\\
+\midrule
+消息结构 & 关节名唯一，位置与名称等长，数值有限 & 缺关节时保留原始样本并报告，不补零\\
+几何含义 & 名称、正方向、零位和单位与第 5 章模型一致 & 选两个已知姿态，分别查偏置与方向\\
+时间含义 & 消息头与观察端使用可比较的时基 & 核对时间源，回跳后分段重启\\
+状态来源 & 同一组关节只有一个权威来源 & 退出滑块、旧播放器或重复的适配器\\
+坐标变换 & 每对子坐标系与父坐标系关系有唯一发布来源 & 已有完整 TF 树时不重复广播\\
+通信质量 & 类型和 QoS 匹配，间隔符合任务误差预算 & 记录间隔分布，检查丢失、停顿与变速\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{在真机记录和仿真状态之间切换}
+
+\paragraph{做一次两点核对}
+先看第 5 章的教学配置 \code{adapter_params.yaml}。其中动臂的方向系数为 $-1$，输入单位设为度，零偏取零。若给这个换算关系输入 $0^\circ$ 和 $10^\circ$ 两个纸面读数，输出应为 $0$ 和 $-0.1745\,\mathrm{rad}$。只对第一点，符号写反也看不出来。再对第二点，就能区分正方向是否一致。如果仿真桥已经给出了模型坐标下的弧度值，再经过这层换算，符号和幅值都会出错。这两个数只用于离线核算。
+
+\paragraph{按桥接程序已经提供的内容选择入口}
+若桥接程序只提供标准状态和 \code{/clock}，并且未发布相同的坐标变换，在刚才设置了 \code{S} 的终端进入 \code{examples/ch07}，复用同一个启动文件。
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{终端\quad 从仿真状态重建模型}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 launch ./view07.launch.py state:="$S" sim_time:=true
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+
+程序只替换输入话题。另一终端检查 \code{/bucket_tip_point}，核对固定参考系与坐标单位。若当前计算图已有从 \code{sandpit_frame} 到 \code{bucket_tip} 的完整且一致的 TF 树，则跳过上面的启动文件，直接使用已有变换：
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{终端\quad 复用现有变换树}{Bash}
+\begin{lstlisting}[style=bookCommand]
+ros2 run joule0_description bucket_tip_monitor \
+  --ros-args -p use_sim_time:=true
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+
+此时观察程序只查询变换，不再额外发布同名变换。若仅有部分 TF，先逐边查清发布者，再决定需要的组件。若仿真后端明确采用系统时间并且状态与 TF 使用同一系统时基，观察端也应选择系统时间。缺少时钟说明时，不要靠反复切换开关来凑出一幅能动的画面。
+
+\paragraph{对照第 6 章的启动文件}
+打开 \code{joule0_system.launch.py}，找到 \code{enable_mock_sources} 和 \code{hw_cmd_topic}。前者控制模拟指令源是否启动，后者决定安全门的输出去向。即使关闭模拟源，安全门节点仍在启动列表里。本节只检查状态和时钟，使用独立观察端。把两份启动文件的节点清单写在一起，就能查出哪一份还包含执行输出。
+
+\subsection{虚实接口一致性验证与误差评价}
+
+若两条轨迹分别从电脑开机和仿真复位时开始计时，把时间列直接相减没有物理意义。实验前约定一个两边都能独立识别的事件，例如两份记录中都保留的同一触发信号上升沿。对每次记录减去本次事件时刻 $t_0$，得到相对时间 $\tau=t-t_0$。若还要比较启动延迟，保留原始触发和反馈时间，不可用“关节第一次移动”对齐后再声称两边启动一样快。
+
+\paragraph{从动臂角序列生成对照表}
+第 7.2 节导出的 \code{boom.csv} 中有 81 条状态，而比较程序需要的是按同一事件对齐的两列数据。按生成脚本的分段定义，选动臂角从恒定转为递增的分界时刻 $31.000\,\mathrm{s}$ 为时间原点。从该点开始，每隔 $500\,\mathrm{ms}$ 取一条，共取 5 条。在 \code{examples/ch07} 中执行：
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{终端\quad 按相对时间提取关节角}{Bash}
+\begin{lstlisting}[style=bookCommand]
+python3 grid.py boom.csv grid.csv \
+  --origin-ns 31000000000 --step-ms 500 --count 5
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+起点取原记录的第 31 秒，步长为半秒。首个采样点的相对时刻为零。
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{输出摘录\quad 网格取样结果}{grid.py}
+\begin{lstlisting}[style=bookOutput]
+rows=5 first_ms=0 last_ms=2000
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+
+\code{--origin-ns} 用纳秒，\code{--step-ms} 用毫秒。程序使用 \code{header_ns} 列，逐点查找指定时刻的原始观测，不填零，也不插值。将原点向后挪 $1\,\mathrm{ms}$，换一个新输出名再试。此时第一项就找不到对应状态，程序报错。这一步防止读者把缺测误当成零角度。
+
+\begin{table}[htbp]
+\centering\small
+\caption{从合成关节记录提取的参考角与练习文件中的比较角}
+\label{tab:07-05-grid}
+\begin{tabularx}{\linewidth}{C{.16\linewidth}C{.16\linewidth}C{.16\linewidth}C{.16\linewidth}C{.15\linewidth}}
+\toprule
+观测时刻 / s & 相对时刻 / ms & 参考角 / rad & 比较角 / rad & 差值 / mrad\\
+\midrule
+31.000 & 0    & 0.100 & 0.100 & $0$\\
+31.500 & 500  & 0.150 & 0.151 & $+1$\\
+32.000 & 1000 & 0.200 & 0.198 & $-2$\\
+32.500 & 1500 & 0.250 & 0.251 & $+1$\\
+33.000 & 2000 & 0.300 & 0.300 & $0$\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+表~\ref{tab:07-05-grid} 中的参考角来自 \code{grid.csv}，比较角来自随附的 \code{sim_example.csv}。两组数均为教学数据。未执行第 7.2 节时，可以用预先整理好的 \code{ref_example.csv} 代替 \code{grid.csv} 复算。
+
+令 $q_i$ 为参考角，$\hat q_i$ 为待比较角，$e_i=\hat q_i-q_i$。同时报告均方根误差和最大绝对误差：
+\begin{equation}
+ E_{\mathrm{RMS}}=\sqrt{\frac{1}{N}\sum_{i=1}^{N}e_i^2},
+ \qquad E_{\max}=\max_{1\le i\le N}|e_i| .
+ \label{eq:07-05-rmse}
+\end{equation}
+这里只计算动臂这一有界关节。连续回转关节跨越 $\pm\pi$ 时，还应按任务需要处理绕回和转数。对找不到有效配对的区间，另报缺口和有效样本数，不能填零后一起求平均。
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x=2.45cm,y=.62cm,font=\footnotesize]
+ \draw[->,>=Stealth] (0,0)--(4.7,0);
+ \draw[->,>=Stealth] (0,0)--(0,4.55) node[above] {$q\,/\,\mathrm{rad}$};
+ \foreach \x/\t in {0/0,1/500,2/1000,3/1500,4/2000}{
+   \draw[gray!30] (\x,0)--(\x,4.1);
+   \node[below] at (\x,0) {\t};
+ }
+ \foreach \y/\q in {0/0.10,2/0.20,4/0.30}{\node[left] at (0,\y){\q};}
+ \draw[structurecolor,thick] (0,0)--(4,4);
+ \draw[main,densely dashed,thick] (0,0)--(1,1.02)--(2,1.96)--(3,3.02)--(4,4);
+ \foreach \x/\y in {0/0,1/1.02,2/1.96,3/3.02,4/4}{
+   \fill[main] (\x,\y) circle (2pt);
+ }
+ \draw[structurecolor,thick] (1,5.15)--(1.45,5.15) node[right]{参考值};
+ \draw[main,dashed,thick] (2.6,5.15)--(3.05,5.15) node[right]{比较值};
+ \node[right] at (4.25,-.4) {$\tau\,/\,\mathrm{ms}$};
+ \begin{scope}[yshift=-2.35cm]
+ \draw[->,>=Stealth] (0,0)--(4.7,0);
+ \draw[->,>=Stealth] (0,-2.35)--(0,1.7) node[above] {$e\,/\,\mathrm{mrad}$};
+ \foreach \x/\y in {0/0,1/1,2/-2,3/1,4/0}{
+   \draw[second,very thick] (\x,0)--(\x,\y);
+   \fill[second] (\x,\y) circle(2pt);
+ }
+ \foreach \x/\y/\z in {0/0/0,1/1/+1,3/1/+1,4/0/0}
+   \node[above,second] at (\x,\y){$\z$};
+ \node[below,second] at (2,-2){$-2$};
+ \end{scope}
+\end{tikzpicture}
+\caption{同一组教学数据的角度与残差。上下两图共用相对时间刻度}
+\label{fig:07-05-error}
+\end{figure}
+
+图~\ref{fig:07-05-error} 的上半部分几乎看不出两条线的差别。把残差单独画出来，最大偏差就出现在 $1000\,\mathrm{ms}$ 处。五个残差按毫弧度计为 $0,1,-2,1,0$，平均值恰好为零，平方和却是 6。可见只报平均偏差，会把这次局部偏离完全掩盖。
+
+\lab 在 \code{examples/ch07} 目录运行以下命令。比较脚本只使用 Python 标准库。
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{终端\quad 比较两组动臂角}{Bash}
+\begin{lstlisting}[style=bookCommand]
+python3 compare.py grid.csv sim_example.csv
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+程序先比较两份表中的相对时刻，逐行一致后才计算角度误差。
+\begingroup\tcbset{joule code panel/.append style={unbreakable}}
+\begin{BookPanel}{输出摘录\quad 误差统计结果}{compare.py}
+\begin{lstlisting}[style=bookOutput]
+n=5 rmse_rad=0.001095 max_abs_rad=0.002000
+\end{lstlisting}
+\end{BookPanel}
+\endgroup
+
+\checkresult 第一项是参与比较的样本数，后两项的单位均为弧度。用 $\sqrt{6/5}\times10^{-3}$ 复算，与输出相符。复制第二份表，把其中的 $1000$ 改成 $1010$，再用副本重试。程序应拒绝不同的时间网格。先处理时基和配对问题，再比较轨迹。
+
+最后回到齿尖压线的画面。我们现在能解释，在相同的运动中，按到达顺序取角度可能多用一条旧数据。若按观测时刻重新配对后仍有稳定偏差，就要回到第 5 章复核相机外参、关节零位和连杆几何。只凭这一帧画面，还不能把误差归给仿真器。
