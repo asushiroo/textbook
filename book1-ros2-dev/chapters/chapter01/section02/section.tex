@@ -1,0 +1,173 @@
+\section{智能工程机械与矿山无人化背景}
+\label{sec:01-02}
+
+\subsection{从一辆等候装载的矿卡说起}
+
+露天煤矿的装载点，一辆矿用自卸车已经停下，挖掘机的铲斗里装着物料。坐在远程操控台前的操作员能看见车厢，也能读到动臂角度。这时，屏幕右上角的时钟还在走，画面里的矿卡却一直没动。你怎样判断车确实停稳了，还是视频停在了几秒钟前？
+
+上一节中，记录文件最后两行的角度相同，我们通过观测时刻判断是否收到了新数据。现在把这个办法用到装载点。先看相邻两帧的采集时间有没有推进，再对照车辆自身报告的运动状态。即使两路数据都在更新，还要核对车号。监控室里显示的停车信息，究竟来自眼前这辆车，还是刚刚驶离的上一辆车？
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\small]
+\node[block,text width=24mm] (a) at (0,0) {装载点\\挖掘机装车};
+\node[block,text width=24mm] (b) at (5.1,0) {运输道路\\重车行驶};
+\node[block,text width=24mm] (c) at (10.2,0) {卸载点\\车辆卸料};
+\node[topicbox,text width=24mm] (e) at (5.1,-2.05) {空车返回};
+\draw[flow] (a)--node[above]{装载完成}(b);
+\draw[flow] (b)--node[above]{到达卸载点}(c);
+\draw[flow] (c.south)|-(e.east);
+\draw[flow] (e.west)-|(a.south);
+\node[anchor=west,text=structurecolor,font=\footnotesize] at (.15,-1.35){重新就位};
+\end{tikzpicture}
+\caption{露天矿单辆矿卡的装、运、卸与返回过程示意}
+\label{fig:01-02-cycle}
+\end{figure}
+
+沿图~\ref{fig:01-02-cycle} 走一圈，会发现同一辆矿卡要和不同设备打交道。装载点关心车厢在哪里，运输途中调度人员关心车辆驶向哪里，卸载点还要区分车辆刚刚到达还是已经卸完物料。一个孤立的“已到达”信号，离开车辆、地点和本次任务，很难解释清楚。
+
+把范围缩小到装载点，挖掘机与矿卡的工作节奏也不相同。挖掘机完成一次挖取、回转、卸料和返回，矿卡却可能仍在原地等下一斗。若把每次铲斗卸料都记成一车装载完成，统计出来的车数就会偏大。设计记录程序之前，先得说清楚，究竟要数的是斗数、车次，还是物料质量。
+
+\subsection{驾驶室里没有人，谁在决定下一步动作}
+
+观察一段作业视频，驾驶室里没有操作员。有人据此判断挖掘机正在自主作业。要核实这个判断，最直接的办法是找出那条让动臂抬升的指令，沿着它的来源往回查。
+
+\begin{table}[htbp]
+\centering\small
+\caption{以调整铲斗位置为例，比较三种人机分工}
+\label{tab:01-02-role}
+\begin{tabularx}{\linewidth}{L{.16\linewidth}YY}
+\toprule
+作业方式 & 人承担的任务 & 系统承担的任务\\
+\midrule
+远程操控 & 观察现场反馈，连续操作手柄 & 传回状态，接收并执行经检查的操控指令\\
+辅助操作 & 选择目标，决定何时开始及中止 & 在指定环节提供对位提示或辅助调节\\
+限定任务的自主作业 & 给出任务与边界，处理超出能力范围的情况 & 在规定条件内感知环境、规划动作并依据反馈调整\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+表~\ref{tab:01-02-role} 按一项具体任务划分职责。同一台设备可以在不同环节采用不同方式。例如，操作员通过手柄控制回转，系统同时提示铲斗相对车厢的位置。这里已有自动计算和提示功能，回转动作仍由人决定。
+
+\paragraph{从露天煤矿的实际应用看任务边界}
+国家矿山安全监察局于 2024 年 4 月公布的《国家电力投资集团典型经验材料》中，分别介绍了挖掘设备与运输车辆的应用进展。其中，两台 WK-12C 挖掘机经过改造后实现了远程控制装车。材料还介绍了一台电铲的无人化操控改造试验，涉及环境识别、铲斗运动规划和多机构协调等工作。
+
+这里的“远程控制装车”和“无人化操控改造试验”要分开读。前者说明操作员可以离开驾驶室完成装车；后者研究的是怎样把更多判断和操作交给系统。即便配合作业的矿卡能够无人驾驶，也不能从矿卡的能力推断挖掘机已能自主挖掘。
+
+\paragraph{从一台设备看整个作业循环}
+为了减少矿卡在装载点的停留时间，是不是只要让挖掘机快一点就行？我们先在纸上算一笔账。
+
+\begin{example}[少用两秒，能节省多少时间？]
+一次教学推演中，一辆矿卡从进入装载点到驶离，用于就位和离场的时间合计为 30 秒，等候装载用了 50 秒，共装 4 斗，每斗作业用时 20 秒。假定各段时间不重叠，其他条件不变，每斗少用 2 秒，整车在装载点的停留时间缩短了百分之几？
+\end{example}
+\begin{solution}
+原停留时间为 $30+50+4\times20=160$ 秒。每斗少用 2 秒，4 斗共节省 8 秒，停留时间缩短了 $8/160=5\%$。若只看每斗作业时间，缩短的比例却是 $2/20=10\%$。两者分母不同。
+\end{solution}
+
+如果记录里只有每斗的起止时刻，我们可以回答铲斗作业用了多久，却算不出车辆等候了多久。要检验等候时间有没有缩短，还要把车辆就位、开始装载和离场这些事件记下来。以上数字只用于说明计时范围，不能据此推算矿山产量。
+
+\subsection{让操作员看懂一幅装载画面}
+
+回到开头那辆静止的矿卡。设想在相机画面上画一个框，标记车厢所在的区域。这个框能帮操作员找到目标，但如果相机画面停住，框也会留在原来的位置。我们把画面和识别结果分开记录，看看怎样发现这个问题。
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\footnotesize]
+\node[block,text width=25mm] (cam) at (0,1.2) {相机图像\\帧号、采集时刻};
+\node[block,text width=27mm] (detect) at (5,1.2) {车厢区域识别\\结果与来源帧号};
+\node[block,text width=25mm] (joint) at (0,-.35) {挖掘机状态\\关节角、观测时刻};
+\node[block,text width=25mm] (truck) at (0,-1.9) {矿卡状态\\车号、任务号、时刻};
+\node[topicbox,text width=29mm,minimum height=13mm] (merge) at (5,-.95) {核对数据归属\\与观测时刻};
+\node[block,text width=27mm] (display) at (10.3,.2) {操控台\\显示状态与提示};
+\node[block,text width=27mm] (rec) at (10.3,-1.9) {作业记录\\保留各路原始信息};
+\draw[flow] (cam)--(detect);
+\draw[flow] (detect)--(merge);
+\draw[flow] (joint.east)--++(.68,0)|-([yshift=3mm]merge.west);
+\draw[flow] (truck.east)--++(1.13,0)|-([yshift=-3mm]merge.west);
+\draw[flow] (merge.east)--++(.76,0)|-(display.west);
+\draw[flow] (merge.east)--++(.76,0)|-(rec.west);
+\draw[flow] (cam.north)--++(0,.55)-|(display.north);
+\draw[flow] (cam.west)--++(-.43,0)|-([yshift=-11mm]truck.south)-|(rec.south);
+\end{tikzpicture}
+\caption{装载点的观察与记录任务。图中只画出信息流，未画出控制通路}
+\label{fig:01-02-sensing}
+\end{figure}
+
+图~\ref{fig:01-02-sensing} 中，相机图像分送给操控台、识别程序和记录程序。操控台显示画面，记录程序保存原图，识别程序计算车厢区域。在本例中，可以用训练好的视觉模型完成区域识别。识别程序输出一组图像坐标时，还应注明处理的是哪一帧。即使换用精度更高的模型，这个要求也不会改变。
+
+\paragraph{看一看图像和识别框能否叠在一起}
+假定同一相机在一次连续采集中依次送出第 41、42、43 帧图像，识别程序处理每帧需要一定时间。表~\ref{tab:01-02-frames} 列出了操控台三次刷新时能看到的最新数据。表中的时刻以同一计时起点为准，单位为毫秒。
+
+\begin{table}[htbp]
+\centering\small
+\caption{操控台刷新时的图像和识别结果（教学数据）}
+\label{tab:01-02-frames}
+\begin{tabularx}{.97\linewidth}{C{.16\linewidth}C{.18\linewidth}C{.19\linewidth}Y}
+\toprule
+刷新时刻 & 当前图像帧号 & 图像采集时刻 & 最新识别结果的来源帧号\\
+\midrule
+120 & 41 & 100 & 41\\
+160 & 42 & 140 & 41\\
+200 & 43 & 180 & 42\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+第一次刷新时，图像和识别框都来自第 41 帧。第二次刷新时，屏幕已经换成第 42 帧，最新的框却仍属于第 41 帧。两路程序都在运行，若只按“取最新值”的方式叠加，画面上的框就会落在另一帧图像上。
+
+一种显示办法是保留最新图像，等对应的结果到达后再画框。另一种办法是暂存图像，等框到达后把它画到原图上。后一种办法能保证图像和框对应，却需要向操作员注明这张图像已经过去了多久。若图像只用于事后复查，你会采用哪种办法？若操作员正在观察车辆靠近装载点，你还需要考虑什么？
+
+\subsection{把矿山问题带回 Joule 0 沙盘}
+
+教室里没有矿卡车队，也能研究刚才的问题。把沙盘上的一个区域指定为卸料区，选一条清晰的边线作标记。现在的任务是复查一次动作：同伴指出铲斗齿尖经过标线的那一帧，你能不能找到与它在时间上最接近的关节记录？
+
+\lab 本次练习只用纸笔，不启动设备。把表~\ref{tab:01-02-frames} 的三帧图像看作一次沙盘录像，表中的刷新时刻就是各帧第一次显示的时刻。假设在第 42 帧中齿尖经过标线。另一名同学记下了表~\ref{tab:01-02-boom} 中的动臂角度。两份记录使用相同的时间基准。
+
+\begin{table}[htbp]
+\centering\small
+\caption{同一时段的动臂角度记录（教学数据）}
+\label{tab:01-02-boom}
+\begin{tabularx}{.9\linewidth}{Y C{.16\linewidth} C{.16\linewidth} C{.16\linewidth}}
+\toprule
+观测时刻 / ms & 110 & 150 & 190\\
+动臂角 / rad & 0.18 & 0.21 & 0.24\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x=.13cm,y=1cm,font=\footnotesize,>=Stealth]
+\draw[->,structurecolor] (0,0)--(100,0) node[right]{时间 / ms};
+\foreach \x/\val in {10/110,50/150,90/190}{
+\draw[thick,structurecolor] (\x,-.08)--(\x,.08);
+\node[below] at (\x,-.09){\val};
+}
+\foreach \x/\txt in {40/采集 140,60/显示 160,85/延后显示 185}{
+\draw[main,dashed] (\x,.85)--(\x,0);
+\fill[main] (\x,0) circle (1.8pt);
+\node[above,main] at (\x,.85){\txt};
+}
+\node[below] at (50,-.63){下方三个刻度表示动臂角的观测时刻};
+\end{tikzpicture}
+\caption{第 42 帧的采集时刻、两种显示时刻与关节观测的对应关系}
+\label{fig:01-02-time}
+\end{figure}
+
+一人按图像采集时刻选取最近的关节记录，另一人按第一次显示这幅画面的时刻选取。两个人得到的角度相同，能说明选取的方法都正确吗？
+
+\checkresult 第 42 帧采集于 $140\,\mathrm{ms}$，首次显示于 $160\,\mathrm{ms}$。两者距 $150\,\mathrm{ms}$ 都是 $10\,\mathrm{ms}$，因此都选出 $0.21\,\mathrm{rad}$。假定图像依次显示，现在只把第 42 帧的首次显示时刻推迟到 $185\,\mathrm{ms}$，保持采集时刻不变。按显示时刻就会选到 $190\,\mathrm{ms}$ 的 $0.24\,\mathrm{rad}$。同一张照片没有改变，按显示时刻读出的角度却变了。
+
+这次练习只找出了时间上最接近的动臂观测。若要算出齿尖在沙盘中的位置，还要知道回转平台、斗杆和铲斗的姿态，以及各连杆之间的几何关系。下一节我们就沿着 Joule~0 的机械结构，从履带底盘一直找到铲斗齿尖。
+
+\par\noindent\begin{minipage}{\linewidth}
+\paragraph{思考与练习}
+\begin{enumerate}
+\item 两台矿卡轮流进入同一装载点。如果只记录车号，怎样区分同一辆车在上午和下午的两次装载任务？请给出一条完整的事件记录。
+\item 某次刷新时图像帧号与识别结果的来源帧号相同。能否因此断定画面反映了现场的当前状态？还应查看哪两个时刻？
+\item 如果记录程序只保存了识别框，没有保存原始图像，事后还能独立判断车厢边缘是否被识别正确吗？说明应保留的证据。
+\end{enumerate}
+\end{minipage}\par
+
+\paragraph{案例来源}
+国家矿山安全监察局，\href{https://www.chinamine-safety.gov.cn/xw/zt/2018zt/mkjqryfyy/spzb/202404/t20240423_485892.shtml}{《国家电力投资集团典型经验材料》}，2024 年 4 月 23 日。
