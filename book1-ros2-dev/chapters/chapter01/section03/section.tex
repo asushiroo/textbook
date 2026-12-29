@@ -1,0 +1,171 @@
+\section{Joule 0 机械组成与内嵌 ROS 2 软件架构总览}
+\label{sec:01-03}
+
+\subsection{从履带底盘找到铲斗齿尖}
+
+上一节中，两名同学找到了齿尖经过标线时的动臂角。现在请你把这个角度告诉同伴，让他在一张空白的沙盘平面图上标出齿尖的位置。他为什么迟迟没有落笔？
+
+先看图~\ref{fig:01-03-machine}。即使动臂保持同一个角度，只要回转平台换个朝向，齿尖就会移到沙盘的另一侧。即使回转平台也不动，收起斗杆，齿尖和机身之间的距离仍会改变。要说明齿尖的位置，我们得把它沿途经过的几处连接都找出来。
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,font=\small,line join=round,
+  leader/.style={thin,structurecolor},pin/.style={draw=structurecolor,fill=white,circle,inner sep=2.4pt,line width=.8pt}]
+\fill[structurecolor!7] (-.35,0) rectangle (13,-.13);
+\draw[structurecolor] (-.35,0)--(13,0);
+\draw[rounded corners=11pt,very thick,fill=structurecolor!12,draw=structurecolor] (.45,.06) rectangle (5.5,1.08);
+\foreach \x in {1.05,1.82,2.59,3.36,4.13,4.90}{
+ \draw[structurecolor,fill=white] (\x,.57) circle(.315);
+ \fill[structurecolor] (\x,.57) circle(1.5pt);}
+\draw[fill=main!18,draw=main,thick] (1.75,1.08) rectangle (4.45,1.36);
+\draw[fill=structurecolor!12,draw=structurecolor,thick] (.36,1.36)--(5.45,1.36)--(5.45,2.10)--(3.45,2.1)--(3.05,2.65)--(.67,2.65)--(.36,2.35)--cycle;
+\draw[densely dashed,main] (3.05,1.05)--(3.05,3.4);
+\draw[->,>=Stealth,main,thick] (2.45,3.21) arc[start angle=180,end angle=475,x radius=.6,y radius=.16];
+\draw[fill=main!20,draw=main,very thick] (4.24,1.91)--(6.02,5.02)--(8.56,5.62)--(8.69,5.22)--(6.54,4.39)--(4.71,1.67)--cycle;
+\draw[fill=third!20,draw=third,very thick] (8.25,5.55)--(8.75,5.76)--(10.92,1.45)--(10.57,1.24)--cycle;
+\draw[fill=second!18,draw=second,very thick] (10.72,1.35)--(11.42,1.39) .. controls (12.07,.26) and (11.16,.11) .. (10.4,.16)--(9.36,.15)--(10.18,.53)--cycle;
+\foreach \x/\y in {4.48/1.91,8.51/5.4,10.72/1.35}{\node[pin] at (\x,\y) {};}
+\draw[leader] (1.66,2.28)--(.85,3.52) node[above]{回转平台};
+\draw[leader] (2.5,.53)--(2.5,-.53) node[below]{履带底盘};
+\draw[leader] (5.72,4.04)--(4.54,5.21) node[above]{动臂};
+\draw[leader] (9.74,3.44)--(11.04,4.44) node[above]{斗杆};
+\draw[leader] (11.43,.77)--(12.47,1.7) node[above]{铲斗};
+\draw[leader] (9.36,.15)--(8.38,-.53) node[below]{铲斗齿尖};
+\fill[second] (9.36,.15) circle (2pt);
+\end{tikzpicture}
+\caption{挖掘机主要部件及其连接关系示意，圆点标出工作装置的三个转动连接处}
+\label{fig:01-03-machine}
+\end{figure}
+
+从下向上看，履带底盘支承整机。回转平台装在底盘上方，能相对底盘转动。站在沙盘旁观察时，可以先看履带朝向，再看动臂指向。只要上部平台发生了回转，这两个方向就不一定相同。
+
+沿回转平台往前找，首先是\keypoint{动臂}（俗称大臂）。它的根部与回转平台连接，前端与\keypoint{斗杆}（俗称小臂）连接。斗杆的另一端连接\keypoint{铲斗}。挖取时接近物料的是铲斗齿尖，装车时还要关注铲斗开口的朝向。即使齿尖到达同一个位置，铲斗开口的朝向不同，物料也会有不同的卸落过程。
+
+\paragraph{看图时容易认错的一处连接}
+图中的动臂有一处明显的弯折。弯折的两侧能像动臂和斗杆那样相对转动吗？在这张图所采用的简化模型中，两侧属于同一个刚性部件。辨认关节时，要看相邻部件之间能否发生相对运动，不能只看轮廓有没有拐弯。
+
+\subsection{给每个关节找一个参照物}
+
+假设把斗杆和铲斗相对各自上一级部件的角度固定，只改变动臂角度。斗杆会跟着动臂一起运动。此时如果有人问“斗杆动了没有”，你可以给出两个看似矛盾的回答：从沙盘上看，斗杆动了；相对于动臂，斗杆的角度没有变化。
+
+在机器人模型中，我们把这样一段可以看作刚体的部件称作\keypoint{连杆}（Link），用\keypoint{关节}（Joint）描述相邻连杆之间允许运动的方式。沿着从底盘到铲斗的方向，靠近底盘的一侧称为父连杆，另一侧称为子连杆。说出一个关节角，就要能指出它描述的是哪两个部件之间的相对转动。
+
+\begin{table}[htbp]
+\centering\small
+\caption{本册主运动链中四个转动关节的名称与参照关系}
+\label{tab:01-03-joints}
+\begin{tabularx}{\linewidth}{L{.16\linewidth}L{.20\linewidth}L{.19\linewidth}Y}
+\toprule
+关节名 & 父连杆 & 子连杆 & 这个角度描述什么\\
+\midrule
+\code{turret} & 履带底盘 & 回转平台 & 平台相对底盘的回转\\
+\code{boom} & 回转平台 & 动臂 & 动臂相对平台的转动\\
+\code{arm} & 动臂 & 斗杆 & 斗杆相对动臂的转动\\
+\code{bucket} & 斗杆 & 铲斗 & 铲斗相对斗杆的转动\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+表~\ref{tab:01-03-joints} 里有两个容易混淆的词。日常说的“大臂”在模型中叫 \code{boom}，而 \code{arm} 对应斗杆。以后程序输出一列关节名时，先在表中找到它对应的两个部件，再去读数值。
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\footnotesize]
+\foreach \id/\x/\txt in {b/0/底盘,t/3/回转平台,h/6/动臂,a/9/斗杆,k/12/铲斗}{
+  \node[block,minimum width=18mm] (\id) at (\x,0) {\txt};
+}
+\foreach \u/\v/\key in {b/t/turret,t/h/boom,h/a/arm,a/k/bucket}{
+ \draw[flow] (\u.east)--node[above=2pt]{\texttt{\key}}(\v.west);
+}
+\draw[main,thick] (h.south)--++(0,-.35)-| (k.south);
+\node[below,main] at (9,-.87){动臂转动时随之运动的部分};
+\end{tikzpicture}
+\caption{以底盘为起点的主运动链。箭头从父连杆指向子连杆}
+\label{fig:01-03-links}
+\end{figure}
+
+把手指放在图~\ref{fig:01-03-links} 的 \code{boom} 上，沿箭头往后数，可以数出动臂、斗杆、铲斗三个部件。若改从 \code{bucket} 出发，后面只剩下铲斗。第 5 章计算齿尖位置时，正是沿这条链逐级换算。这里用四个角描述工作装置及平台的姿态，并没有把履带行走或内部传动机构的运动都算进去。
+
+\begin{example}[底盘不动，四个角就够了吗？]
+两组学生把相同的教学模型摆在沙盘的不同位置，底盘朝向相同，四个关节角也都相同。两组铲斗齿尖在沙盘里的位置是否相同？
+\end{example}
+\begin{solution}
+相对于各自的底盘，两组齿尖位置相同。相对于同一张沙盘，齿尖位置还相差两台底盘之间的平移量。因此，要在沙盘平面图上标出齿尖，还需要知道底盘在图中的位置和朝向。
+\end{solution}
+
+\subsection{从机载计算单元到开发机}
+
+现在把注意力从动臂移到旁边的开发机。我们在开发机上打开一个监测窗口，屏幕里出现了动臂角度。是这个窗口直接从机械关节上读出了角度吗？
+
+Joule~0 的机身内有一台机载计算机，采用香橙派（Orange Pi）作为计算单元。机载端运行 ROS~2，开发机上的程序可以通过 ROS~2 接口与设备交换信息。这里的“内嵌”指机身内部已经具有运行相关软件的计算平台。为了读取状态，开发机上的监测程序需要知道设备提供了什么接口，无需在窗口程序中实现整套机内驱动。
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\footnotesize]
+\draw[structurecolor!60,rounded corners=3pt] (-1.55,-2.7) rectangle (5.95,1.05);
+\draw[main!80,rounded corners=3pt] (7.45,-2.7) rectangle (13.1,1.05);
+\node[structurecolor,font=\small\bfseries] at (2.2,1.48){Joule~0 设备端};
+\node[main,font=\small\bfseries] at (10.28,1.48){开发机};
+\node[block,text width=21mm,minimum height=24mm] (arm) at (0,-.8){机械装置\\与设备驱动};
+\node[topicbox,text width=26mm] (feed) at (4,.15){状态发布};
+\node[block,text width=26mm] (ctrl) at (4,-1.77){指令接收};
+\node[topicbox,text width=20mm] (mon) at (9,.15){状态监测};
+\node[topicbox,text width=20mm] (rec) at (11.65,.15){数据记录};
+\node[block,text width=30mm] (op) at (10.25,-1.77){操控程序};
+\draw[flow] ([yshift=9.5mm]arm.east)--(feed.west);
+\draw[flow] (feed.east)--node[above]{状态消息}(mon.west);
+\draw[flow] (7.68,.15)--(7.68,.78)-|(rec.north);
+\fill[main] (7.68,.15) circle(1.6pt);
+\draw[ctrlflow] (op.west)--node[above]{控制目标}(ctrl.east);
+\draw[ctrlflow] (ctrl.west)--([yshift=-9.7mm]arm.east);
+\node[font=\scriptsize,text=structurecolor] at (4,-.79){机载 ROS~2 接口};
+\end{tikzpicture}
+\caption{设备端和开发机之间的功能分工。箭头表示信息方向，框内为功能名称}
+\label{fig:01-03-architecture}
+\end{figure}
+
+图~\ref{fig:01-03-architecture} 上方，监测程序和记录程序各自订阅设备状态。前者显示当前读数，后者保存一段时间内的消息。关掉其中一个，另一个仍有自己的数据来源。
+
+下方的箭头方向相反。操控程序发出的是目标。目标改变后，还要读后续反馈才能判断设备是否运动。图中省略了仲裁与保护环节，每个框代表一项职责，不限定节点数量。
+
+\paragraph{换成教学模型，监测窗口需要知道什么}
+在第 5 章的模型显示练习中，关节状态通过 \code{/joint_states} 话题送给模型发布节点。若想让同一套显示程序使用设备数据，要先核对两边的关节名称、单位、正方向和零位。话题名称不同可以调整接线，角度单位不同还要做数值换算。仅凭教学模型的话题名，不能确定设备对外提供的接口。第 2 章将从设备实际公布的信息开始核对。
+
+\subsection{动手读图：目标变了，动臂到位了吗}
+
+\lab 下面只读一组模拟记录，不启动设备。假定目标和反馈对应同一个动臂关节，角度都以弧度表示，使用同一计时起点。显示窗口每刷新一次，就把当前目标、最近一次收到的观测时刻和角度写在同一行。
+
+\begin{table}[htbp]
+\centering\small
+\caption{动臂监测窗口的四次刷新（教学数据）}
+\label{tab:01-03-feedback}
+\begin{tabularx}{\linewidth}{C{.12\linewidth}C{.18\linewidth}C{.16\linewidth}C{.22\linewidth}Y}
+\toprule
+序号 & 刷新时刻 / s & 目标 / rad & 观测时刻 / s & 反馈 / rad\\
+\midrule
+1 & 0.00 & 0.20 & 0.00 & 0.20\\
+2 & 0.10 & 0.25 & 0.00 & 0.20\\
+3 & 0.20 & 0.25 & 0.18 & 0.23\\
+4 & 0.30 & 0.25 & 0.28 & 0.25\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+先遮住最后一列。第 2 行目标已从 $0.20$ 改为 $0.25$，观测时刻仍是 $0.00\,\mathrm{s}$。这一行能说明目标已改变，却不能说明动臂已运动。零时刻是本例选取的相对时间起点。
+
+再看第 3 行，目标改变后第一次有了新观测。此时的角度偏差为
+\[
+  e=0.25-0.23=0.02\,\mathrm{rad}.
+\]
+到第 4 行，偏差已经为零。一名同学据此写下“动臂稳定到位”。请在这句话中圈出一个证据不足的词。
+
+\checkresult 现有记录只能说明在 $0.28\,\mathrm{s}$ 的这次观测中，反馈角与目标角相同。要判断是否“稳定”，还得先约定允许的偏差和需要保持的时长，再检查这段时间内的连续观测。若这时关掉记录程序，恰好会失去作出判断所需要的后续信息。
+
+\paragraph{思考与练习}
+\begin{enumerate}
+\item 底盘位置和朝向不变，只有回转关节的读数发生变化。图~\ref{fig:01-03-links} 中哪些部件会跟着平台转动？哪些关节的相对角度可以保持不变？
+\item 监测窗口在更新，保存的文件却没有新增记录。沿图~\ref{fig:01-03-architecture} 找出至少两处可以检查的位置，说明各自需要查看的证据。
+\item 第 4 行之后又收到一条观测，动臂角仍为 $0.25\,\mathrm{rad}$，观测时刻也仍是 $0.28\,\mathrm{s}$。能否把它作为保持时间增加的依据？
+\end{enumerate}
+
+从纸面推演转到设备操作前，先要明确谁能操作、哪里必须保持净空、异常时由谁停止作业。下一节从实验前的检查讲起。
